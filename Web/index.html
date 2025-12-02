@@ -152,104 +152,28 @@
     <span id="camera-modal-close" class="close">&times;</span>
     <img
       id="camera-live"
-      src="http://127.0.0.1:8000/api/camera/snapshot"
+      src=""
       alt="Cámara en vivo"
     />
   </div>
 </div>
 
   </div>
-
-    <script src="app.js"></script>
+  <script src="app.js"></script>
   <script>
-  // Tabs
-  function openTab(tabName) {
-    document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
-    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    // Tabs
+    function openTab(tabName) {
+      document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
 
-    document.getElementById('tab-' + tabName).classList.add('active');
-    const btns = document.querySelectorAll('.tab-btn');
-    if (tabName === 'home') btns[0].classList.add('active');
-    else btns[1].classList.add('active');
-  }
-
-  document.addEventListener("DOMContentLoaded", () => {
-    const baseUrl = "http://127.0.0.1:8000";
-
-    const snapshotImg = document.getElementById("camera-snapshot"); // preview
-    const liveImg     = document.getElementById("camera-live");      // modal
-    const card        = document.getElementById("camera-card");
-    const modal       = document.getElementById("camera-modal");
-    const modalClose  = document.getElementById("camera-modal-close");
-
-    let previewTimer = null;
-    let liveActive   = false;   // indica si el "en vivo" está activo
-
-    // ----- PREVIEW LENTO (tarjeta) -----
-    function startPreview() {
-      if (!snapshotImg || previewTimer) return;
-      const update = () => {
-        snapshotImg.src = `${baseUrl}/api/camera/snapshot?ts=${Date.now()}`;
-      };
-      update();                         // primer snapshot
-      previewTimer = setInterval(update, 5000); // cada 5s
+      document.getElementById('tab-' + tabName).classList.add('active');
+      const btns = document.querySelectorAll('.tab-btn');
+      if (tabName === 'home') btns[0].classList.add('active');
+      else btns[1].classList.add('active');
     }
 
-    // ----- EN VIVO (modal), sin solaparse -----
-    function liveLoop() {
-      if (!liveActive || !liveImg) return;
-
-      const url = `${baseUrl}/api/camera/snapshot?ts=${Date.now()}`;
-
-      // Definimos qué pasa cuando termina esta imagen
-      liveImg.onload = () => {
-        if (!liveActive) return;
-        // espera 1s y pide otro frame
-        setTimeout(liveLoop, 1000);
-      };
-
-      liveImg.onerror = () => {
-        if (!liveActive) return;
-        // si falla, reintenta más lento
-        setTimeout(liveLoop, 2000);
-      };
-
-      // Esto dispara UNA petición nueva; hasta que no cargue o falle,
-      // no volvemos a llamar a liveLoop.
-      liveImg.src = url;
-    }
-
-    function startLive() {
-      if (!liveImg || liveActive) return;
-      liveActive = true;
-      liveLoop();
-    }
-
-    function stopLive() {
-      liveActive = false;
-    }
-
-    // Abrir modal al hacer click en la tarjeta
-    if (card && modal) {
-      card.addEventListener("click", () => {
-        modal.classList.remove("hidden");
-        modal.style.display = "flex";
-        startLive();
-      });
-    }
-
-    // Cerrar modal
-    if (modalClose && modal) {
-      modalClose.addEventListener("click", () => {
-        modal.style.display = "none";
-        modal.classList.add("hidden");
-        stopLive();
-      });
-    }
-
-    // Arrancamos la vista previa desde el inicio
-    startPreview();
-  });
-</script>
+    // No añadimos NADA de cámara aquí; todo está en app.js
+  </script>
 </body>
 </html>
+

@@ -2,18 +2,15 @@ import json
 import threading
 from typing import Dict, Any, List
 
+import cv2
+import paho.mqtt.client as mqtt
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse, Response
 from pydantic import BaseModel
-from fastapi.responses import StreamingResponse, FileResponse
-import paho.mqtt.client as mqtt
 
-import subprocess
-import time
-import os
+# --- CONFIGURACIÓN MQTT / Zigbee2MQTT ---
 
-
-# --- CONFIGURACIÓN ---
 MQTT_BROKER = "localhost"      # Cambia si tu broker no está en el mismo PC
 MQTT_PORT = 1883
 Z2M_PREFIX = "zigbee2mqtt"     # Prefijo por defecto de Zigbee2MQTT
@@ -23,6 +20,7 @@ devices: Dict[str, Dict[str, Any]] = {}
 states: Dict[str, Dict[str, Any]] = {}
 
 # --- FASTAPI ---
+
 app = FastAPI()
 
 app.add_middleware(
@@ -87,7 +85,7 @@ def on_message(client, userdata, msg):
             }
         print(f"Actualizados {len(devices)} dispositivos")
 
-        # 2) Estado de un dispositivo
+    # 2) Estado de un dispositivo
     else:
         # Tópicos tipo zigbee2mqtt/<friendly_name>
         parts = topic.split("/")
@@ -111,8 +109,6 @@ def on_message(client, userdata, msg):
                     "ieee_address": None,
                 }
 
-
-
 # Crear cliente MQTT
 mqtt_client = mqtt.Client()
 mqtt_client.on_connect = on_connect
@@ -123,7 +119,7 @@ mqtt_client.connect(MQTT_BROKER, MQTT_PORT, 60)
 mqtt_thread = threading.Thread(target=mqtt_client.loop_forever, daemon=True)
 mqtt_thread.start()
 
-# --- ENDPOINTS API ---
+# --- ENDPOINTS API DISPOSITIVOS / ESTADO ---
 
 @app.get("/api/devices", response_model=List[Device])
 def get_devices():
@@ -149,7 +145,6 @@ def get_state(device_id: str):
     return wrapped
 
 
-
 @app.post("/api/device/{device_id}/set")
 def set_device(device_id: str, payload: SwitchPayload):
     # Publicar orden al dispositivo
@@ -158,73 +153,63 @@ def set_device(device_id: str, payload: SwitchPayload):
     mqtt_client.publish(topic, mqtt_payload)
     return {"ok": True, "topic": topic, "payload": payload.dict()}
 
-# ENDPOINTS DE CÁMARA (opcionales / dummy por ahora)
+
+# --- CÁMARA: SNAPSHOT + STREAM EN VIVO (MJPEG) ---
 
 CAMERA_RTSP = "rtsp://admin:ricktz2025@192.168.1.128:554/h264Preview_01_sub"
 
-SNAPSHOT_PATH = "snapshot.jpg"
-
 @app.get("/api/camera/snapshot")
 def camera_snapshot():
-    cmd = [
-        "ffmpeg",
-        "-rtsp_transport", "tcp",
-        "-rtsp_flags", "prefer_tcp",
-        "-i", CAMERA_RTSP,
-        "-frames:v", "1",
-        "-q:v", "2",
-        SNAPSHOT_PATH,
-        "-y",
-    ]
+    """Devuelve un solo frame JPEG de la cámara (sin guardar en disco)."""
+    cap = cv2.VideoCapture(CAMERA_RTSP)
+    if not cap.isOpened():
+        raise HTTPException(status_code=500, detail="No se pudo abrir la cámara RTSP")
 
-    try:
-        completed = subprocess.run(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=15,
-        )
-    except subprocess.TimeoutExpired:
-        raise HTTPException(
-            status_code=500,
-            detail="ffmpeg tardó demasiado en obtener el snapshot",
-        )
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error ejecutando ffmpeg: {e}",
-        )
+    ret, frame = cap.read()
+    cap.release()
 
-    if completed.returncode != 0:
-        raise HTTPException(
-            status_code=500,
-            detail=f"ffmpeg terminó con código {completed.returncode}",
-        )
+    if not ret or frame is None:
+        raise HTTPException(status_code=500, detail="No se pudo leer frame de la cámara")
 
-    return FileResponse(SNAPSHOT_PATH, media_type="image/jpeg")
+    ret, buffer = cv2.imencode(".jpg", frame)
+    if not ret:
+        raise HTTPException(status_code=500, detail="No se pudo codificar el frame como JPEG")
+
+    return Response(content=buffer.tobytes(), media_type="image/jpeg")
+
 
 def mjpeg_generator():
-    cmd = [
-        "ffmpeg",
-        "-rtsp_transport", "tcp",
-        "-i", CAMERA_RTSP,
-        "-f", "mjpeg",
-        "-q:v", "5",
-        "-"
-    ]
+    """Genera un stream MJPEG (multipart/x-mixed-replace)."""
+    cap = cv2.VideoCapture(CAMERA_RTSP)
+    if not cap.isOpened():
+        raise HTTPException(status_code=500, detail="No se pudo abrir la cámara RTSP")
 
-    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    while True:
+        ret, frame = cap.read()
+        if not ret or frame is None:
+            break
 
-    try:
-        while True:
-            frame = process.stdout.read(4096)
-            if not frame:
-                break
-            yield frame
-    finally:
-        process.kill()
+        ret, buffer = cv2.imencode(".jpg", frame)
+        if not ret:
+            continue
+
+        frame_bytes = buffer.tobytes()
+
+        # Cada frame va separado por un boundary
+        yield (
+            b"--frame\r\n"
+            b"Content-Type: image/jpeg\r\n\r\n" +
+            frame_bytes +
+            b"\r\n"
+        )
+
+    cap.release()
+
 
 @app.get("/api/camera/stream")
 def camera_stream():
-    # Por ahora devolvemos el snapshot (tu front ya lo refresca cada 5s)
-    return camera_snapshot()
+    """Stream MJPEG para usar en un <img src='...'>."""
+    return StreamingResponse(
+        mjpeg_generator(),
+        media_type="multipart/x-mixed-replace; boundary=frame"
+    )

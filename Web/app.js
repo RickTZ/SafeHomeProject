@@ -1,7 +1,15 @@
-const API_BASE = "http://127.0.0.1:8000/api";
+if (typeof API_BASE === "undefined") {
+  window.API_BASE = "http://127.0.0.1:8000/api";
+}
 const MAIN_SWITCH_ID = "switch_1"; // ID exacto en Zigbee2MQTT
 const API_AUTOMATIONS = `${API_BASE}/automations`;
 const baseUrl = "http://127.0.0.1:8000";
+const snapshotImg = document.getElementById("camera-snapshot");
+const liveImg   = document.getElementById("camera-live");
+const card      = document.getElementById("camera-card");
+const modal     = document.getElementById("camera-modal");
+const modalClose= document.getElementById("camera-modal-close");
+
 
 // Elementos UI
 const mainSwitchToggle = document.getElementById("mainSwitchToggle"); // El nuevo checkbox
@@ -32,6 +40,29 @@ let sensors = [];
 })();
 
 // --- DISPOSITIVOS ---
+// Abrir modal = asignar el stream
+card.addEventListener("click", () => {
+  modal.classList.remove("hidden");
+  modal.style.display = "flex";
+  if (liveImg) {
+    liveImg.src = `${baseUrl}/api/camera/stream`;
+  }
+});
+
+// Cerrar modal = cortar el stream
+modalClose.addEventListener("click", () => {
+  modal.style.display = "none";
+  modal.classList.add("hidden");
+  if (liveImg) {
+    liveImg.src = "";  // esto cierra la conexión y libera la cámara
+  }
+});
+setInterval(() => {
+  if (snapshotImg) {
+    snapshotImg.src = `${baseUrl}/api/camera/snapshot?ts=${Date.now()}`;
+  }
+}, 5000);
+
 async function loadDevices() {
   try {
     const res = await fetch(`${API_BASE}/devices`);
