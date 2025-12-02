@@ -1,0 +1,169 @@
+:root {
+  --primary-color: #03a9f4; /* Azul HA */
+  --bg-color: #111827;      /* Fondo oscuro */
+  --card-bg: #1f2937;       /* Fondo tarjeta */
+  --text-main: #e5e7eb;
+  --text-muted: #9ca3af;
+  --success: #10b981;
+  --danger: #ef4444;
+  --header-bg: #1e3a8a;     /* Azul oscuro header */
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+
+body { background: var(--bg-color); color: var(--text-main); padding-bottom: 20px; }
+
+.dashboard { max-width: 1200px; margin: auto; }
+
+/* HEADER */
+.header {
+  background: var(--header-bg);
+  padding: 15px 20px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3);
+}
+
+.header-left { display: flex; align-items: center; gap: 15px; }
+.header h1 { font-size: 24px; color: white; }
+.header .subtitle { color: #bfdbfe; font-size: 14px; }
+.header-status { display: flex; align-items: center; gap: 8px; color: var(--success); font-weight: bold; font-size: 0.9rem;}
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--success); }
+
+/* TABS */
+.tabs-nav {
+  display: flex;
+  background: var(--card-bg);
+  margin-bottom: 20px;
+}
+.tab-btn {
+  flex: 1;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  padding: 15px;
+  font-size: 16px;
+  cursor: pointer;
+  border-bottom: 3px solid transparent;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  transition: all 0.3s;
+}
+.tab-btn:hover { background: rgba(255,255,255,0.05); }
+.tab-btn.active { color: var(--primary-color); border-bottom-color: var(--primary-color); font-weight: bold; }
+.tab-content { display: none; padding: 0 15px; }
+.tab-content.active { display: block; animation: fadeIn 0.3s; }
+
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+/* GRID LAYOUT */
+.main-grid {
+  display: grid;
+  grid-template-columns: 2fr 1fr; /* Cámara grande, sensores a la derecha */
+  gap: 20px;
+}
+@media (max-width: 768px) { .main-grid { grid-template-columns: 1fr; } }
+
+.control-column { display: flex; flex-direction: column; gap: 20px; }
+
+/* CARDS GENERAL */
+.card {
+  background: var(--card-bg);
+  border-radius: 12px;
+  padding: 20px;
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.5);
+  margin-bottom: 20px;
+}
+.card-header { display: flex; align-items: center; gap: 10px; margin-bottom: 15px; color: var(--primary-color); }
+.card-header h2 { font-size: 1.2rem; color: var(--text-main); }
+
+/* CÁMARA */
+.camera-card-inner {
+  width: 100%;
+  position: relative;
+  border-radius: 8px;
+  overflow: hidden;
+  background: black;
+  aspect-ratio: 16/9;
+  cursor: pointer;
+}
+.camera-snapshot { width: 100%; height: 100%; object-fit: cover; opacity: 0.8; transition: opacity 0.3s;}
+.camera-card-inner:hover .camera-snapshot { opacity: 0.4; }
+.camera-overlay {
+  position: absolute;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+.camera-card-inner:hover .camera-overlay { opacity: 1; }
+.camera-overlay .material-icons { font-size: 64px; color: white; }
+
+/* SWITCH TOGGLE (Estilo iPhone/HA) */
+.switch-card { display: flex; flex-direction: column; }
+.switch-card .card-header { justify-content: space-between; margin-bottom: 5px; }
+.toggle-switch {
+  position: relative; width: 50px; height: 28px;
+}
+.toggle-switch input { opacity: 0; width: 0; height: 0; }
+.slider {
+  position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0;
+  background-color: #374151; transition: .4s; border-radius: 34px;
+}
+.slider:before {
+  position: absolute; content: ""; height: 20px; width: 20px; left: 4px; bottom: 4px;
+  background-color: white; transition: .4s; border-radius: 50%;
+}
+input:checked + .slider { background-color: var(--primary-color); }
+input:checked + .slider:before { transform: translateX(22px); }
+
+/* SENSORES */
+.sensors-list { display: flex; flex-direction: column; gap: 10px; }
+.sensor-item {
+  display: flex; justify-content: space-between; align-items: center;
+  background: rgba(255,255,255,0.05);
+  padding: 12px;
+  border-radius: 8px;
+}
+.sensor-info { display: flex; align-items: center; gap: 10px; }
+.sensor-name { font-weight: 500; font-size: 0.95rem; }
+.sensor-state { font-size: 0.9rem; font-weight: bold; }
+.state-active { color: var(--danger); } /* Presencia / Abierto */
+.state-inactive { color: var(--success); } /* Normal */
+
+/* AUTOMATIZACIONES */
+.auto-form {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end;
+  background: rgba(255,255,255,0.02); padding: 15px; border-radius: 8px;
+}
+.form-group { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 150px; }
+.form-group label { font-size: 0.8rem; color: var(--text-muted); }
+.form-group input, .form-group select {
+  background: #374151; border: 1px solid #4b5563; color: white;
+  padding: 8px; border-radius: 4px;
+}
+.arrow-group { flex: 0; min-width: auto; padding-bottom: 8px; }
+.btn-save {
+  background: var(--success); color: white; border: none;
+  padding: 10px 20px; border-radius: 6px; cursor: pointer;
+  display: flex; align-items: center; gap: 5px; font-weight: bold;
+}
+.table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+.table th { text-align: left; padding: 12px; border-bottom: 2px solid #374151; color: var(--text-muted); }
+.table td { padding: 12px; border-bottom: 1px solid #374151; }
+
+/* MODAL */
+#camera-modal {
+  display: none; position: fixed; inset: 0; z-index: 9999;
+  background: rgba(0,0,0,0.9); align-items: center; justify-content: center;
+}
+#camera-modal img { max-width: 95%; max-height: 90vh; border-radius: 8px; box-shadow: 0 0 50px rgba(0,0,0,0.8); }
+#camera-modal-close {
+  position: absolute; top: 20px; right: 20px; background: transparent;
+  color: white; border: none; cursor: pointer;
+}
+#camera-modal-close span { font-size: 36px; }

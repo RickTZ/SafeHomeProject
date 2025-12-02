@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SafeHome IoT Dashboard</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
+</head>
+
+<body>
+  <div class="dashboard">
+    <header class="header">
+      <div class="header-left">
+        <span class="material-icons md-36">home</span>
+        <div>
+          <h1>SafeHome IoT</h1>
+          <p class="subtitle">Panel de Control</p>
+        </div>
+      </div>
+      <div class="header-status">
+        <span class="dot online"></span>
+        <span>Online</span>
+      </div>
+    </header>
+
+    <nav class="tabs-nav">
+      <button class="tab-btn active" onclick="openTab('home')">
+        <span class="material-icons">dashboard</span> Inicio
+      </button>
+      <button class="tab-btn" onclick="openTab('automations')">
+        <span class="material-icons">settings_suggest</span> Automatizaciones
+      </button>
+    </nav>
+
+    <div id="tab-home" class="tab-content active">
+      <main class="main-grid">
+        
+        <section class="card camera-card" id="camera-section">
+          <div class="card-header">
+            <span class="material-icons">videocam</span>
+            <h2>Cámara Entrada</h2>
+          </div>
+          
+          <div id="camera-card" class="camera-card-inner">
+            <img
+              id="camera-snapshot"
+              src="http://127.0.0.1:8000/api/camera/snapshot"
+              alt="Cámara seguridad"
+              class="camera-snapshot"
+            />
+            <div class="camera-overlay">
+              <span class="material-icons">play_circle_outline</span>
+            </div>
+          </div>
+        </section>
+
+        <div class="control-column">
+          <section class="card switch-card">
+            <div class="card-header">
+              <span class="material-icons switch-icon">lightbulb</span>
+              <div>
+                <h2>Luz Principal</h2>
+                <small id="switchLastUpdate">Actualizado: -</small>
+              </div>
+              <label class="toggle-switch">
+                <input type="checkbox" id="mainSwitchToggle">
+                <span class="slider round"></span>
+              </label>
+            </div>
+            <div class="switch-status-text">
+              Estado: <span id="switchStatusLabel">...</span>
+            </div>
+          </section>
+
+          <section class="card sensors-card">
+            <div class="card-header">
+              <span class="material-icons">sensors</span>
+              <h2>Sensores</h2>
+            </div>
+            <div id="sensorsList" class="sensors-list">
+              </div>
+          </section>
+        </div>
+
+      </main>
+    </div>
+
+    <div id="tab-automations" class="tab-content">
+      <section class="card full-width">
+        <div class="card-header">
+          <span class="material-icons">add_circle</span>
+          <h2>Crear Nueva Regla</h2>
+        </div>
+        
+        <form id="automationForm" class="auto-form">
+          <div class="form-group">
+            <label>SI el dispositivo...</label>
+            <select id="autoSensor" required><option>Cargando...</option></select>
+          </div>
+          <div class="form-group">
+            <label>TIENE el campo...</label>
+            <input type="text" id="autoField" placeholder="occupancy / contact" required />
+          </div>
+          <div class="form-group">
+            <label>IGUAL A...</label>
+            <input type="text" id="autoValue" placeholder="true / false" required />
+          </div>
+          <div class="form-group arrow-group">
+            <span class="material-icons">arrow_forward</span>
+          </div>
+          <div class="form-group">
+            <label>ENTONCES...</label>
+            <select id="autoActionType" required>
+              <option value="switch_on">ENCENDER</option>
+              <option value="switch_off">APAGAR</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>El dispositivo...</label>
+            <select id="autoTarget" required><option>Cargando...</option></select>
+          </div>
+          <button type="submit" class="btn-save"><span class="material-icons">save</span> Guardar</button>
+        </form>
+        <p id="automationMessage"></p>
+      </section>
+
+      <section class="card full-width">
+        <div class="card-header">
+          <span class="material-icons">list</span>
+          <h2>Reglas Activas</h2>
+        </div>
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Nombre</th>
+                <th>Disparador</th>
+                <th>Acción</th>
+                <th>Estado</th>
+                <th>Opciones</th>
+              </tr>
+            </thead>
+            <tbody id="automationsTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+  </div> <div id="camera-modal" class="modal hidden">
+  <div class="modal-content">
+    <span id="camera-modal-close" class="close">&times;</span>
+    <img
+      id="camera-live"
+      src="http://127.0.0.1:8000/api/camera/snapshot"
+      alt="Cámara en vivo"
+    />
+  </div>
+</div>
+
+  </div>
+
+    <script src="app.js"></script>
+  <script>
+  // Tabs
+  function openTab(tabName) {
+    document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+
+    document.getElementById('tab-' + tabName).classList.add('active');
+    const btns = document.querySelectorAll('.tab-btn');
+    if (tabName === 'home') btns[0].classList.add('active');
+    else btns[1].classList.add('active');
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    const baseUrl = "http://127.0.0.1:8000";
+
+    const snapshotImg = document.getElementById("camera-snapshot"); // preview
+    const liveImg     = document.getElementById("camera-live");      // modal
+    const card        = document.getElementById("camera-card");
+    const modal       = document.getElementById("camera-modal");
+    const modalClose  = document.getElementById("camera-modal-close");
+
+    let previewTimer = null;
+    let liveActive   = false;   // indica si el "en vivo" está activo
+
+    // ----- PREVIEW LENTO (tarjeta) -----
+    function startPreview() {
+      if (!snapshotImg || previewTimer) return;
+      const update = () => {
+        snapshotImg.src = `${baseUrl}/api/camera/snapshot?ts=${Date.now()}`;
+      };
+      update();                         // primer snapshot
+      previewTimer = setInterval(update, 5000); // cada 5s
+    }
+
+    // ----- EN VIVO (modal), sin solaparse -----
+    function liveLoop() {
+      if (!liveActive || !liveImg) return;
+
+      const url = `${baseUrl}/api/camera/snapshot?ts=${Date.now()}`;
+
+      // Definimos qué pasa cuando termina esta imagen
+      liveImg.onload = () => {
+        if (!liveActive) return;
+        // espera 1s y pide otro frame
+        setTimeout(liveLoop, 1000);
+      };
+
+      liveImg.onerror = () => {
+        if (!liveActive) return;
+        // si falla, reintenta más lento
+        setTimeout(liveLoop, 2000);
+      };
+
+      // Esto dispara UNA petición nueva; hasta que no cargue o falle,
+      // no volvemos a llamar a liveLoop.
+      liveImg.src = url;
+    }
+
+    function startLive() {
+      if (!liveImg || liveActive) return;
+      liveActive = true;
+      liveLoop();
+    }
+
+    function stopLive() {
+      liveActive = false;
+    }
+
+    // Abrir modal al hacer click en la tarjeta
+    if (card && modal) {
+      card.addEventListener("click", () => {
+        modal.classList.remove("hidden");
+        modal.style.display = "flex";
+        startLive();
+      });
+    }
+
+    // Cerrar modal
+    if (modalClose && modal) {
+      modalClose.addEventListener("click", () => {
+        modal.style.display = "none";
+        modal.classList.add("hidden");
+        stopLive();
+      });
+    }
+
+    // Arrancamos la vista previa desde el inicio
+    startPreview();
+  });
+</script>
+</body>
+</html>
