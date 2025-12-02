@@ -1,6 +1,8 @@
 import json
 import threading
-from typing import Dict, Any, List
+import sqlite3
+from datetime import datetime
+from typing import Dict, Any, List, Optional
 
 import cv2
 import paho.mqtt.client as mqtt
@@ -11,9 +13,111 @@ from pydantic import BaseModel
 
 # --- CONFIGURACIÓN MQTT / Zigbee2MQTT ---
 
-MQTT_BROKER = "localhost"      # Cambia si tu broker no está en el mismo PC
+MQTT_BROKER = "localhost"
 MQTT_PORT = 1883
-Z2M_PREFIX = "zigbee2mqtt"     # Prefijo por defecto de Zigbee2MQTT
+Z2M_PREFIX = "zigbee2mqtt"
+
+# --- CONFIGURACIÓN DB AUTOMATIZACIONES ---
+
+DB_PATH = "zigbee_sensores.db"
+
+
+def get_db_conn():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    conn = get_db_conn()
+    cur = conn.cursor()
+
+    # Tabla principal de reglas
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS automation_rules (
+          id                INTEGER PRIMARY KEY AUTOINCREMENT,
+          name              TEXT    NOT NULL,
+          description       TEXT,
+          enabled           INTEGER NOT NULL DEFAULT 1,
+          priority          INTEGER NOT NULL DEFAULT 0,
+          trigger_mode      TEXT    NOT NULL DEFAULT 'ANY',
+          cooldown_seconds  INTEGER NOT NULL DEFAULT 0,
+          created_at        TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at        TEXT NOT NULL DEFAULT (datetime('now')),
+          last_trigger_at   TEXT,
+          deleted           INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+
+    # Triggers de cada regla
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS automation_rule_triggers (
+          id             INTEGER PRIMARY KEY AUTOINCREMENT,
+          rule_id        INTEGER NOT NULL,
+          alias          TEXT,
+          source_type    TEXT NOT NULL,
+          mqtt_topic     TEXT,
+          device_id      TEXT,
+          event_type     TEXT,
+          field          TEXT,
+          operator       TEXT,
+          value          TEXT,
+          value_type     TEXT,
+          window_seconds INTEGER,
+          FOREIGN KEY (rule_id) REFERENCES automation_rules(id) ON DELETE CASCADE
+        )
+        """
+    )
+
+    # Acciones de cada regla
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS automation_rule_actions (
+          id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+          rule_id               INTEGER NOT NULL,
+          action_order          INTEGER NOT NULL DEFAULT 0,
+          type                  TEXT NOT NULL,
+          mqtt_topic            TEXT,
+          mqtt_payload_template TEXT,
+          delay_ms              INTEGER,
+          http_url              TEXT,
+          http_method           TEXT,
+          http_body_template    TEXT,
+          http_headers_json     TEXT,
+          db_table              TEXT,
+          db_values_json        TEXT,
+          stop_on_failure       INTEGER NOT NULL DEFAULT 1,
+          enabled               INTEGER NOT NULL DEFAULT 1,
+          FOREIGN KEY (rule_id) REFERENCES automation_rules(id) ON DELETE CASCADE
+        )
+        """
+    )
+
+    # Log de ejecuciones
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS automation_rule_execution_log (
+          id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+          rule_id                 INTEGER NOT NULL,
+          executed_at             TEXT NOT NULL DEFAULT (datetime('now')),
+          result                  TEXT NOT NULL,
+          message                 TEXT,
+          event_snapshot_json     TEXT,
+          actions_executed_json   TEXT,
+          FOREIGN KEY (rule_id) REFERENCES automation_rules(id) ON DELETE CASCADE
+        )
+        """
+    )
+
+    conn.commit()
+    conn.close()
+
+
+# Inicializar DB al arrancar el módulo
+init_db()
 
 # Almacenamiento en memoria
 devices: Dict[str, Dict[str, Any]] = {}
@@ -25,7 +129,7 @@ app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],          # Puedes restringirlo luego
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -39,17 +143,304 @@ class Device(BaseModel):
     model: str | None = None
     ieee_address: str | None = None
 
+
 class SwitchPayload(BaseModel):
-    state: str   # "ON" o "OFF" normalmente
+    state: str  # "ON" o "OFF"
+
+
+# --------- MODELOS PARA AUTOMATIZACIONES (API CRUD) ---------
+
+class TriggerModel(BaseModel):
+    alias: Optional[str] = None
+    source_type: str
+    mqtt_topic: Optional[str] = None
+    device_id: Optional[str] = None
+    event_type: Optional[str] = None
+    field: Optional[str] = None
+    operator: Optional[str] = None
+    value: Optional[Any] = None
+    value_type: Optional[str] = None
+    window_seconds: Optional[int] = None
+
+
+class ActionModel(BaseModel):
+    type: str
+    mqtt_topic: Optional[str] = None
+    mqtt_payload_template: Optional[str] = None
+    delay_ms: Optional[int] = None
+    http_url: Optional[str] = None
+    http_method: Optional[str] = None
+    http_body_template: Optional[str] = None
+    http_headers_json: Optional[str] = None
+    db_table: Optional[str] = None
+    db_values_json: Optional[str] = None
+    stop_on_failure: Optional[bool] = True
+    enabled: Optional[bool] = True
+
+
+class AutomationCreate(BaseModel):
+    name: str
+    description: Optional[str] = ""
+    enabled: bool = True
+    priority: int = 0
+    trigger_mode: str = "ANY"
+    cooldown_seconds: int = 0
+
+    triggers: List[TriggerModel]
+    conditions: Dict[str, Any] | None = None  # todavía no se usan para el motor
+    actions: List[ActionModel]
+
+    legacy: Dict[str, Any] | None = None
+
+
+# --- MOTOR ECA: funciones auxiliares ---
+
+
+def _parse_value(value_str: Optional[str], value_type: Optional[str]) -> Any:
+    if value_str is None:
+        return None
+    if not value_type:
+        return value_str
+
+    vt = value_type.lower()
+    if vt == "boolean":
+        return value_str.lower() in ("true", "1", "yes", "on")
+    if vt == "number":
+        try:
+            return float(value_str)
+        except ValueError:
+            return value_str
+    # string / default
+    return value_str
+
+
+def _compare(op: Optional[str], left: Any, right: Any) -> bool:
+    if op is None:
+        op = "=="
+
+    try:
+        if op == "==":
+            return left == right
+        if op == "!=":
+            return left != right
+        if op == ">":
+            return left > right
+        if op == "<":
+            return left < right
+        if op == ">=":
+            return left >= right
+        if op == "<=":
+            return left <= right
+    except Exception:
+        return False
+
+    return False
+
+
+def log_rule_execution(rule_id: int, result: str, message: str, event: Dict[str, Any], actions: List[Dict[str, Any]]):
+    conn = get_db_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO automation_rule_execution_log
+              (rule_id, result, message, event_snapshot_json, actions_executed_json)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                rule_id,
+                result,
+                message,
+                json.dumps(event, ensure_ascii=False),
+                json.dumps(actions, ensure_ascii=False),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def run_actions_async(rule_id: int, actions: List[sqlite3.Row], start_index: int = 0):
+    """
+    Ejecuta las acciones de la regla en secuencia.
+    Soporta:
+      - MQTT_PUBLISH
+      - DELAY (no bloqueante, usa threading.Timer)
+    """
+    for i in range(start_index, len(actions)):
+        a = actions[i]
+        a_type = a["type"]
+
+        # Acción de delay: programa las acciones siguientes y termina
+        if a_type == "DELAY":
+            delay_ms = a["delay_ms"] or 0
+            delay_s = delay_ms / 1000.0
+
+            timer = threading.Timer(
+                delay_s,
+                run_actions_async,
+                args=(rule_id, actions, i + 1),
+            )
+            timer.daemon = True
+            timer.start()
+            # registramos en log solo la propia acción de delay
+            log_rule_execution(
+                rule_id,
+                "SUCCESS",
+                f"Delay programado {delay_ms} ms",
+                event={"type": "internal-delay"},
+                actions=[{"id": a["id"], "type": "DELAY", "delay_ms": delay_ms}],
+            )
+            break
+
+        # Acción MQTT
+        elif a_type == "MQTT_PUBLISH":
+            topic = a["mqtt_topic"]
+            payload = a["mqtt_payload_template"] or ""
+            if topic:
+                mqtt_client.publish(topic, payload)
+                log_rule_execution(
+                    rule_id,
+                    "SUCCESS",
+                    "MQTT_PUBLISH ejecutado",
+                    event={"type": "internal-action"},
+                    actions=[{"id": a["id"], "type": "MQTT_PUBLISH", "topic": topic, "payload": payload}],
+                )
+        else:
+            # Por ahora ignoramos tipos no implementados
+            log_rule_execution(
+                rule_id,
+                "SKIPPED",
+                f"Tipo de acción no soportado todavía: {a_type}",
+                event={"type": "internal-action"},
+                actions=[{"id": a["id"], "type": a_type}],
+            )
+
+
+def process_automation_event(device_id: str, payload: Dict[str, Any]):
+    """
+    Motor ECA simple:
+      - Busca reglas activas con triggers MQTT para este device_id.
+      - Solo soporta reglas con UN trigger (como las que crea tu UI actual).
+      - Evalúa campo/operador/valor del trigger contra el payload.
+      - Respeta cooldown_seconds.
+      - Ejecuta acciones si se cumplen condiciones.
+    """
+    event = {
+        "device_id": device_id,
+        "payload": payload,
+        "timestamp": datetime.utcnow().isoformat(),
+    }
+
+    conn = get_db_conn()
+    try:
+        cur = conn.cursor()
+
+        # Buscar reglas activas que tengan triggers para este dispositivo
+        cur.execute(
+            """
+            SELECT DISTINCT r.id, r.name, r.cooldown_seconds, r.last_trigger_at, r.trigger_mode
+            FROM automation_rules r
+            JOIN automation_rule_triggers t ON r.id = t.rule_id
+            WHERE r.enabled = 1
+              AND r.deleted = 0
+              AND t.source_type = 'MQTT'
+              AND (t.device_id = ? OR t.mqtt_topic = ?)
+            """,
+            (device_id, f"{Z2M_PREFIX}/{device_id}"),
+        )
+        rules_rows = cur.fetchall()
+
+        for r in rules_rows:
+            rule_id = r["id"]
+            cooldown = r["cooldown_seconds"] or 0
+            last_trig = r["last_trigger_at"]
+
+            # cooldown
+            if last_trig:
+                try:
+                    last_dt = datetime.fromisoformat(last_trig)
+                    diff = (datetime.utcnow() - last_dt).total_seconds()
+                    if diff < cooldown:
+                        # aún en cooldown, saltamos
+                        continue
+                except Exception:
+                    pass
+
+            # Cargar triggers de la regla
+            tcur = conn.cursor()
+            tcur.execute(
+                "SELECT * FROM automation_rule_triggers WHERE rule_id = ? ORDER BY id",
+                (rule_id,),
+            )
+            triggers_db = tcur.fetchall()
+            if len(triggers_db) == 0:
+                continue
+
+            # Por ahora solo soportamos reglas de un trigger; si hay más, ignoramos la regla
+            if len(triggers_db) > 1:
+                print(f"[AUTOMATION] Regla {rule_id} tiene {len(triggers_db)} triggers; por ahora se ignora en el motor.")
+                continue
+
+            trig = triggers_db[0]
+            field = trig["field"]
+            op = trig["operator"] or "=="
+            trig_val = _parse_value(trig["value"], trig["value_type"])
+
+            if not field:
+                continue
+
+            if field not in payload:
+                # el payload no trae el campo, no aplica la regla
+                continue
+
+            current_val = payload[field]
+
+            # Si el valor de trigger es número y el actual es bool/string, se intentará comparar igual
+            # (float(True) = 1.0, etc). Para casos simples basta.
+            if not _compare(op, current_val, trig_val):
+                continue
+
+            # Si llegó aquí: el trigger se cumplió -> ejecutamos acciones
+            acur = conn.cursor()
+            acur.execute(
+                "SELECT * FROM automation_rule_actions WHERE rule_id = ? AND enabled = 1 ORDER BY action_order",
+                (rule_id,),
+            )
+            actions_db = acur.fetchall()
+            if not actions_db:
+                continue
+
+            # Actualizar last_trigger_at
+            cur2 = conn.cursor()
+            cur2.execute(
+                "UPDATE automation_rules SET last_trigger_at = datetime('now') WHERE id = ?",
+                (rule_id,),
+            )
+            conn.commit()
+
+            # Ejecutar acciones de forma asíncrona
+            run_actions_async(rule_id, actions_db, start_index=0)
+
+            # Loggear disparo
+            log_rule_execution(
+                rule_id,
+                "TRIGGERED",
+                f"Regla disparada por {device_id} campo {field} {op} {trig_val}",
+                event=event,
+                actions=[{"id": a["id"], "type": a["type"]} for a in actions_db],
+            )
+
+    finally:
+        conn.close()
 
 
 # --- MQTT HANDLERS ---
 
+
 def on_connect(client, userdata, flags, rc):
     print("Conectado a MQTT con código:", rc)
-    # Lista de dispositivos
     client.subscribe(f"{Z2M_PREFIX}/bridge/devices")
-    # Estados de todos los dispositivos
     client.subscribe(f"{Z2M_PREFIX}/#")
 
 
@@ -67,7 +458,6 @@ def on_message(client, userdata, msg):
             print("Error parseando bridge/devices")
             return
 
-        # devs suele ser una lista de dispositivos
         for d in devs:
             friendly = d.get("friendly_name")
             if not friendly:
@@ -85,7 +475,6 @@ def on_message(client, userdata, msg):
             }
         print(f"Actualizados {len(devices)} dispositivos")
 
-    # 2) Estado de un dispositivo
     else:
         # Tópicos tipo zigbee2mqtt/<friendly_name>
         parts = topic.split("/")
@@ -94,13 +483,11 @@ def on_message(client, userdata, msg):
             try:
                 data = json.loads(payload_raw)
             except json.JSONDecodeError:
-                # A veces hay mensajes no JSON, los ignoramos
                 return
 
-            # Guardamos último estado, ENVUELTO en "state" para que el front lo entienda
+            # Guardar último estado envuelto en "state"
             states[friendly] = {"state": data}
 
-            # Si aún no existe en devices, creamos algo mínimo
             if friendly not in devices:
                 devices[friendly] = {
                     "device_id": friendly,
@@ -109,17 +496,24 @@ def on_message(client, userdata, msg):
                     "ieee_address": None,
                 }
 
+            # 🔥 Motor de automatizaciones: procesar este evento
+            try:
+                process_automation_event(friendly, data)
+            except Exception as e:
+                print("[AUTOMATION] Error procesando evento:", e)
+
+
 # Crear cliente MQTT
 mqtt_client = mqtt.Client()
 mqtt_client.on_connect = on_connect
 mqtt_client.on_message = on_message
 mqtt_client.connect(MQTT_BROKER, MQTT_PORT, 60)
 
-# Ejecutar loop MQTT en un hilo aparte
 mqtt_thread = threading.Thread(target=mqtt_client.loop_forever, daemon=True)
 mqtt_thread.start()
 
-# --- ENDPOINTS API DISPOSITIVOS / ESTADO ---
+# --- ENDPOINTS DISPOSITIVOS / ESTADO ---
+
 
 @app.get("/api/devices", response_model=List[Device])
 def get_devices():
@@ -128,18 +522,14 @@ def get_devices():
 
 @app.get("/api/state/{device_id}")
 def get_state(device_id: str):
-    # Si no tenemos nada aún para este device, devolvemos un estado vacío
     raw = states.get(device_id)
 
     if raw is None:
-        # No hemos recibido aún mensajes MQTT de este dispositivo
         return {"state": {}}
 
-    # Si lo que tenemos ya viene con clave "state", lo devolvemos tal cual
     if isinstance(raw, dict) and "state" in raw:
         return raw
 
-    # Si teníamos el JSON "crudo" de Zigbee2MQTT, lo envolvemos
     wrapped = {"state": raw}
     states[device_id] = wrapped
     return wrapped
@@ -147,20 +537,20 @@ def get_state(device_id: str):
 
 @app.post("/api/device/{device_id}/set")
 def set_device(device_id: str, payload: SwitchPayload):
-    # Publicar orden al dispositivo
     topic = f"{Z2M_PREFIX}/{device_id}/set"
     mqtt_payload = json.dumps(payload.dict())
     mqtt_client.publish(topic, mqtt_payload)
     return {"ok": True, "topic": topic, "payload": payload.dict()}
 
 
-# --- CÁMARA: SNAPSHOT + STREAM EN VIVO (MJPEG) ---
+# --- CÁMARA: SNAPSHOT + STREAM ---
+
 
 CAMERA_RTSP = "rtsp://admin:ricktz2025@192.168.1.128:554/h264Preview_01_sub"
 
+
 @app.get("/api/camera/snapshot")
 def camera_snapshot():
-    """Devuelve un solo frame JPEG de la cámara (sin guardar en disco)."""
     cap = cv2.VideoCapture(CAMERA_RTSP)
     if not cap.isOpened():
         raise HTTPException(status_code=500, detail="No se pudo abrir la cámara RTSP")
@@ -179,7 +569,6 @@ def camera_snapshot():
 
 
 def mjpeg_generator():
-    """Genera un stream MJPEG (multipart/x-mixed-replace)."""
     cap = cv2.VideoCapture(CAMERA_RTSP)
     if not cap.isOpened():
         raise HTTPException(status_code=500, detail="No se pudo abrir la cámara RTSP")
@@ -194,8 +583,6 @@ def mjpeg_generator():
             continue
 
         frame_bytes = buffer.tobytes()
-
-        # Cada frame va separado por un boundary
         yield (
             b"--frame\r\n"
             b"Content-Type: image/jpeg\r\n\r\n" +
@@ -208,8 +595,195 @@ def mjpeg_generator():
 
 @app.get("/api/camera/stream")
 def camera_stream():
-    """Stream MJPEG para usar en un <img src='...'>."""
     return StreamingResponse(
         mjpeg_generator(),
         media_type="multipart/x-mixed-replace; boundary=frame"
     )
+
+
+# --- ENDPOINTS AUTOMATIZACIONES (CRUD) ---
+
+
+@app.get("/api/automations")
+def list_automations():
+    conn = get_db_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT id, name, description, enabled, priority, trigger_mode, cooldown_seconds
+            FROM automation_rules
+            WHERE deleted = 0
+            ORDER BY id DESC
+            """
+        )
+        rows = cur.fetchall()
+
+        result: List[Dict[str, Any]] = []
+        for r in rows:
+            rule_id = r["id"]
+
+            # Triggers
+            tcur = conn.cursor()
+            tcur.execute(
+                "SELECT * FROM automation_rule_triggers WHERE rule_id = ? ORDER BY id",
+                (rule_id,),
+            )
+            triggers_db = tcur.fetchall()
+            triggers = []
+            for t in triggers_db:
+                triggers.append(
+                    {
+                        "id": t["id"],
+                        "alias": t["alias"],
+                        "source_type": t["source_type"],
+                        "mqtt_topic": t["mqtt_topic"],
+                        "device_id": t["device_id"],
+                        "event_type": t["event_type"],
+                        "field": t["field"],
+                        "operator": t["operator"],
+                        "value": t["value"],
+                        "value_type": t["value_type"],
+                        "window_seconds": t["window_seconds"],
+                    }
+                )
+
+            # Acciones
+            acur = conn.cursor()
+            acur.execute(
+                "SELECT * FROM automation_rule_actions WHERE rule_id = ? ORDER BY action_order",
+                (rule_id,),
+            )
+            actions_db = acur.fetchall()
+            actions = []
+            for a in actions_db:
+                actions.append(
+                    {
+                        "id": a["id"],
+                        "type": a["type"],
+                        "mqtt_topic": a["mqtt_topic"],
+                        "mqtt_payload_template": a["mqtt_payload_template"],
+                        "delay_ms": a["delay_ms"],
+                    }
+                )
+
+            result.append(
+                {
+                    "id": rule_id,
+                    "name": r["name"],
+                    "description": r["description"],
+                    "enabled": bool(r["enabled"]),
+                    "priority": r["priority"],
+                    "trigger_mode": r["trigger_mode"],
+                    "cooldown_seconds": r["cooldown_seconds"],
+                    "triggers": triggers,
+                    "actions": actions,
+                }
+            )
+
+        return result
+    finally:
+        conn.close()
+
+
+@app.post("/api/automations")
+def create_automation(payload: AutomationCreate):
+    conn = get_db_conn()
+    try:
+        cur = conn.cursor()
+        conn.execute("BEGIN")
+
+        cur.execute(
+            """
+            INSERT INTO automation_rules
+              (name, description, enabled, priority, trigger_mode, cooldown_seconds)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.name,
+                payload.description or "",
+                1 if payload.enabled else 0,
+                payload.priority,
+                payload.trigger_mode,
+                payload.cooldown_seconds,
+            ),
+        )
+        rule_id = cur.lastrowid
+
+        # Triggers
+        for t in payload.triggers:
+            cur.execute(
+                """
+                INSERT INTO automation_rule_triggers
+                  (rule_id, alias, source_type, mqtt_topic, device_id, event_type,
+                   field, operator, value, value_type, window_seconds)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rule_id,
+                    t.alias,
+                    t.source_type,
+                    t.mqtt_topic,
+                    t.device_id,
+                    t.event_type,
+                    t.field,
+                    t.operator,
+                    str(t.value) if t.value is not None else None,
+                    t.value_type,
+                    t.window_seconds,
+                ),
+            )
+
+        # Acciones
+        order = 0
+        for a in payload.actions:
+            cur.execute(
+                """
+                INSERT INTO automation_rule_actions
+                  (rule_id, action_order, type,
+                   mqtt_topic, mqtt_payload_template, delay_ms,
+                   http_url, http_method, http_body_template, http_headers_json,
+                   db_table, db_values_json,
+                   stop_on_failure, enabled)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rule_id,
+                    order,
+                    a.type,
+                    a.mqtt_topic,
+                    a.mqtt_payload_template,
+                    a.delay_ms,
+                    a.http_url,
+                    a.http_method,
+                    a.http_body_template,
+                    a.http_headers_json,
+                    a.db_table,
+                    a.db_values_json,
+                    1 if (a.stop_on_failure is not False) else 0,
+                    1 if (a.enabled is not False) else 0,
+                ),
+            )
+            order += 1
+
+        conn.commit()
+        return {"id": rule_id, "status": "ok"}
+    except Exception as e:
+        conn.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.delete("/api/automations/{rule_id}")
+def delete_automation(rule_id: int):
+    conn = get_db_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE automation_rules SET deleted = 1 WHERE id = ?", (rule_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Regla no encontrada")
+        conn.commit()
+        return {"status": "deleted"}
+    finally:
+        conn.close()

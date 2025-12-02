@@ -95,6 +95,16 @@
         
         <form id="automationForm" class="auto-form">
           <div class="form-group">
+            <label>Nombre de la regla</label>
+            <input type="text" id="autoName" placeholder="Ej: Encender luz por presencia" required />
+          </div>
+
+          <div class="form-group">
+            <label>Descripción</label>
+            <input type="text" id="autoDescription" placeholder="Opcional" />
+          </div>
+
+          <div class="form-group">
             <label>SI el dispositivo...</label>
             <select id="autoSensor" required><option>Cargando...</option></select>
           </div>
@@ -106,9 +116,11 @@
             <label>IGUAL A...</label>
             <input type="text" id="autoValue" placeholder="true / false" required />
           </div>
+
           <div class="form-group arrow-group">
             <span class="material-icons">arrow_forward</span>
           </div>
+
           <div class="form-group">
             <label>ENTONCES...</label>
             <select id="autoActionType" required>
@@ -120,7 +132,10 @@
             <label>El dispositivo...</label>
             <select id="autoTarget" required><option>Cargando...</option></select>
           </div>
-          <button type="submit" class="btn-save"><span class="material-icons">save</span> Guardar</button>
+
+          <button type="submit" class="btn-save">
+            <span class="material-icons">save</span> Guardar
+          </button>
         </form>
         <p id="automationMessage"></p>
       </section>
