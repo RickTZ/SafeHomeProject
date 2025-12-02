@@ -1,9 +1,9 @@
-// Solo definimos API_BASE si no existe (para evitar el error "Identifier 'API_BASE' has already been declared")
+// Solo definimos API_BASE si no existe
 if (typeof API_BASE === "undefined") {
   window.API_BASE = "http://127.0.0.1:8000/api";
 }
 
-const MAIN_SWITCH_ID = "switch_1"; // ID exacto en Zigbee2MQTT
+const MAIN_SWITCH_ID = "switch_1";
 const API_AUTOMATIONS = `${API_BASE}/automations`;
 const baseUrl = "http://127.0.0.1:8000";
 const snapshotImg = document.getElementById("camera-snapshot");
@@ -13,21 +13,24 @@ const modal     = document.getElementById("camera-modal");
 const modalClose= document.getElementById("camera-modal-close");
 
 // Elementos UI
-const mainSwitchToggle = document.getElementById("mainSwitchToggle"); // El nuevo checkbox
+const mainSwitchToggle = document.getElementById("mainSwitchToggle");
 const switchStatusLabel = document.getElementById("switchStatusLabel");
 const sensorsList = document.getElementById("sensorsList");
 
 let allDevices = [];
 let sensors = [];
 
+// estado para edición de automatizaciones
+let currentAutomationId = null;
+let currentAutomationName = "";
+
 // --- INICIALIZACIÓN ---
 (async function init() {
   await loadDevices();
   await updateSwitchState();
   startSensorsPolling();
-  await loadAutomations(); // 🔹 ahora sí cargamos las automatizaciones al inicio
+  await loadAutomations();
   
-  // Evento del Toggle Switch
   if (mainSwitchToggle) {
     mainSwitchToggle.addEventListener('change', (e) => {
       const cmd = e.target.checked ? "ON" : "OFF";
@@ -35,13 +38,11 @@ let sensors = [];
     });
   }
 
-  // Evento Formulario de automatizaciones
   const form = document.getElementById("automationForm");
   if (form) form.addEventListener("submit", createAutomationFromForm);
 })();
 
 // --- CÁMARA ---
-// Abrir modal = asignar el stream
 if (card && modal && modalClose) {
   card.addEventListener("click", () => {
     modal.classList.remove("hidden");
@@ -51,12 +52,11 @@ if (card && modal && modalClose) {
     }
   });
 
-  // Cerrar modal = cortar el stream
   modalClose.addEventListener("click", () => {
     modal.style.display = "none";
     modal.classList.add("hidden");
     if (liveImg) {
-      liveImg.src = "";  // esto cierra la conexión y libera la cámara
+      liveImg.src = "";
     }
   });
 }
@@ -74,12 +74,14 @@ async function loadDevices() {
     allDevices = await res.json();
     sensors = allDevices.filter(d =>
       d.device_id !== MAIN_SWITCH_ID &&
-      d.device_id !== "Coordinator" // excluimos el coordinador
+      d.device_id !== "Coordinator"
     );
 
     renderSensorsList();
     populateAutomationSelects();
-  } catch (err) { console.error("Error cargando dispositivos", err); }
+  } catch (err) {
+    console.error("Error cargando dispositivos", err);
+  }
 }
 
 // --- SWITCH LOGIC ---
@@ -90,18 +92,18 @@ async function updateSwitchState() {
       const data = await res.json();
       const stateVal = data.state?.state || "OFF";
       
-      // Actualizar texto
       if (switchStatusLabel) {
         switchStatusLabel.textContent = stateVal;
         switchStatusLabel.style.color = stateVal === "ON" ? "var(--primary-color)" : "var(--text-muted)";
       }
       
-      // Actualizar posición del toggle (evitando disparar el evento 'change' recursivamente)
       if (mainSwitchToggle && mainSwitchToggle.checked !== (stateVal === "ON")) {
         mainSwitchToggle.checked = (stateVal === "ON");
       }
     }
-  } catch (err) { console.error(err); }
+  } catch (err) {
+    console.error(err);
+  }
 }
 
 async function sendSwitchCommand(cmdState) {
@@ -111,28 +113,24 @@ async function sendSwitchCommand(cmdState) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ state: cmdState }),
     });
-    // Forzamos actualización visual rápida
     if (switchStatusLabel) {
       switchStatusLabel.textContent = cmdState;
     }
   } catch (err) {
     console.error("Error enviando comando", err);
-    // Si falla, revertir el toggle
     if (mainSwitchToggle) {
       mainSwitchToggle.checked = !mainSwitchToggle.checked;
     }
   }
 }
 
-// --- SENSORES LOGIC ---
+// --- SENSORES ---
 function renderSensorsList() {
   if (!sensorsList) return;
-
   sensorsList.innerHTML = "";
   if (sensors.length === 0) return;
 
   sensors.forEach(sensor => {
-    // Icono según tipo (simple heurística)
     let icon = "sensors";
     if (sensor.device_id.includes("presencia")) icon = "directions_walk";
     if (sensor.device_id.includes("puerta") || sensor.device_id.includes("contact")) icon = "door_front";
@@ -188,12 +186,12 @@ async function updateSensorState(sensor) {
 function startSensorsPolling() {
   setInterval(() => {
     sensors.forEach(s => updateSensorState(s));
-    updateSwitchState(); // También refrescamos el switch periódicamente
+    updateSwitchState();
   }, 2000);
 }
 
 // --- AUTOMATIZACIONES ---
-// Rellenar selects del formulario
+
 function populateAutomationSelects() {
   const sSelect = document.getElementById("autoSensor");
   const tSelect = document.getElementById("autoTarget");
@@ -209,14 +207,12 @@ function populateAutomationSelects() {
     sSelect.appendChild(opt);
   });
   
-  // Agregar el switch como target
   const optSw = document.createElement("option");
   optSw.value = MAIN_SWITCH_ID;
   optSw.textContent = "Luz Principal";
   tSelect.appendChild(optSw);
 }
 
-// Cargar listado de automatizaciones desde el backend
 async function loadAutomations() {
   try {
     const res = await fetch(API_AUTOMATIONS);
@@ -230,13 +226,10 @@ async function loadAutomations() {
     autos.forEach(auto => {
       const tr = document.createElement("tr");
 
-      // Nombre
       const name = auto.name || `Regla #${auto.id || "?"}`;
 
-      // Trigger (soporta formato antiguo y nuevo)
       let triggerText = "-";
       if (auto.trigger) {
-        // Formato antiguo: { trigger: { device_id, field, value } }
         triggerText = `<small>${auto.trigger.device_id}</small><br><b>${auto.trigger.field} == ${String(auto.trigger.value)}</b>`;
       } else if (Array.isArray(auto.triggers) && auto.triggers.length > 0) {
         const t0 = auto.triggers[0];
@@ -246,7 +239,6 @@ async function loadAutomations() {
         triggerText = `<small>${dev}</small><br><b>${field} ${t0.operator || "=="} ${String(val)}</b>`;
       }
 
-      // Acción (soporta formato antiguo y nuevo)
       let actionText = "-";
       if (auto.action) {
         const type = auto.action.type || "";
@@ -265,18 +257,27 @@ async function loadAutomations() {
       const enabled = auto.enabled !== undefined ? auto.enabled : true;
 
       tr.innerHTML = `
-        <td>${name}</td>
-        <td>${triggerText}</td>
-        <td>${actionText}</td>
-        <td>
-          <span class="dot ${enabled ? 'online' : ''}" style="background:${enabled?'var(--success)':'gray'}"></span>
-        </td>
-        <td>
-          <button class="btn" style="padding:5px; color:red" onclick="deleteAutomation(${auto.id})">
-            <span class="material-icons">delete</span>
-          </button>
-        </td>
-      `;
+      <td>${name}</td>
+      <td>${triggerText}</td>
+      <td>${actionText}</td>
+      <td style="text-align:center;">
+        <input type="checkbox"
+              ${enabled ? "checked" : ""}
+              onchange="toggleAutomation(${auto.id}, this.checked)">
+      </td>
+      <td>
+        <button class="btn" style="padding:5px;" onclick="viewAutomationLog(${auto.id}, '${name.replace(/'/g, "\\'")}')">
+          <span class="material-icons">history</span>
+        </button>
+        <button class="btn" style="padding:5px;" onclick="editAutomation(${auto.id})">
+          <span class="material-icons">edit</span>
+        </button>
+        <button class="btn" style="padding:5px; color:red" onclick="deleteAutomation(${auto.id})">
+          <span class="material-icons">delete</span>
+        </button>
+      </td>
+    `;
+
       tbody.appendChild(tr);
     });
   } catch (e) { 
@@ -284,7 +285,6 @@ async function loadAutomations() {
   }
 }
 
-// Función global para que el HTML pueda llamarla (onclick)
 window.deleteAutomation = async (id) => {
   if (!confirm("¿Eliminar regla?")) return;
   try {
@@ -295,7 +295,191 @@ window.deleteAutomation = async (id) => {
   }
 };
 
-// Crear automatización desde el formulario
+window.toggleAutomation = async (id, enabled) => {
+  try {
+    const url = `${API_AUTOMATIONS}/${id}/${enabled ? "enable" : "disable"}`;
+    await fetch(url, { method: "POST" });
+    await loadAutomations();
+  } catch (e) {
+    console.error("Error toggling automatización", e);
+  }
+};
+
+window.editAutomation = async (id) => {
+  try {
+    const res = await fetch(`${API_AUTOMATIONS}/${id}`);
+    if (!res.ok) throw new Error("Error cargando regla");
+    const rule = await res.json();
+
+    currentAutomationId = rule.id;
+    currentAutomationName = rule.name || "";
+
+    const sensorSelect = document.getElementById("autoSensor");
+    const fieldInput   = document.getElementById("autoField");
+    const valueInput   = document.getElementById("autoValue");
+    const actionType   = document.getElementById("autoActionType");
+    const targetSelect = document.getElementById("autoTarget");
+    const msgEl        = document.getElementById("automationMessage");
+    const form         = document.getElementById("automationForm");
+    const nameInput    = document.getElementById("autoName");
+    const descInput    = document.getElementById("autoDescription");
+    const timeFromInput    = document.getElementById("autoTimeFrom");
+    const timeToInput      = document.getElementById("autoTimeTo");
+
+    if (msgEl) {
+      msgEl.textContent = `Editando: ${currentAutomationName}`;
+      msgEl.style.color = "var(--primary-color)";
+    }
+
+    if (nameInput) nameInput.value = rule.name || "";
+    if (descInput) descInput.value = rule.description || "";
+
+    const t0 = Array.isArray(rule.triggers) && rule.triggers.length > 0 ? rule.triggers[0] : null;
+    const a0 = Array.isArray(rule.actions) && rule.actions.length > 0 ? rule.actions[0] : null;
+
+    if (t0) {
+      if (sensorSelect) sensorSelect.value = t0.device_id || sensorSelect.value;
+      if (fieldInput) fieldInput.value = t0.field || "";
+      if (valueInput) valueInput.value = t0.value ?? "";
+    }
+
+    if (a0 && a0.type === "MQTT_PUBLISH") {
+      const topic = a0.mqtt_topic || "";
+      const targetDeviceId = extractDeviceIdFromTopic(topic) || MAIN_SWITCH_ID;
+      if (targetSelect) targetSelect.value = targetDeviceId;
+
+      const payload = a0.mqtt_payload_template || "";
+      let typeVal = "switch_on";
+      if (payload.includes('"OFF"') || payload.includes("OFF")) {
+        typeVal = "switch_off";
+      }
+      if (actionType) actionType.value = typeVal;
+    }
+
+    const flags = rule.conditions || {};
+
+    // intervalo personalizado
+    if (timeFromInput) timeFromInput.value = flags.time_from || "";
+    if (timeToInput)   timeToInput.value   = flags.time_to   || "";
+
+    // compatibilidad: si no hay time_from/time_to pero venía night_only = true,
+    // podemos prellenar 20:00–06:00
+    if (!flags.time_from && !flags.time_to && flags.night_only) {
+      if (timeFromInput) timeFromInput.value = "20:00";
+      if (timeToInput)   timeToInput.value   = "06:00";
+    }
+
+    if (form) {
+      const submitBtn = form.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.innerHTML = `<span class="material-icons">save</span> Actualizar`;
+    }
+  } catch (e) {
+    console.error("Error editando automatización", e);
+  }
+};
+
+window.viewAutomationLog = async (id, name) => {
+  try {
+    const res = await fetch(`${API_AUTOMATIONS}/${id}/log?limit=20`);
+    if (!res.ok) throw new Error("Error cargando historial");
+    const logs = await res.json();
+    showLogModal(name, logs);
+  } catch (e) {
+    console.error("Error viendo historial", e);
+    alert("No se pudo cargar el historial de la regla.");
+  }
+};
+
+function showLogModal(ruleName, logs) {
+  const prev = document.getElementById("log-modal-overlay");
+  if (prev) prev.remove();
+
+  const overlay = document.createElement("div");
+  overlay.id = "log-modal-overlay";
+  overlay.style.position = "fixed";
+  overlay.style.inset = "0";
+  overlay.style.background = "rgba(0,0,0,0.5)";
+  overlay.style.display = "flex";
+  overlay.style.alignItems = "center";
+  overlay.style.justifyContent = "center";
+  overlay.style.zIndex = "9999";
+
+  const card = document.createElement("div");
+  card.style.background = "var(--card-bg, #fff)";
+  card.style.borderRadius = "0.75rem";
+  card.style.padding = "1rem";
+  card.style.maxWidth = "600px";
+  card.style.maxHeight = "80vh";
+  card.style.overflowY = "auto";
+  card.style.boxShadow = "0 10px 30px rgba(0,0,0,0.25)";
+  card.style.width = "90%";
+
+  const title = document.createElement("div");
+  title.style.display = "flex";
+  title.style.justifyContent = "space-between";
+  title.style.alignItems = "center";
+  title.style.marginBottom = "0.75rem";
+  title.innerHTML = `
+    <div>
+      <h3 style="margin:0; font-size:1rem;">Historial — ${ruleName}</h3>
+      <small style="color:#6b7280">Últimas ejecuciones</small>
+    </div>
+    <button id="log-modal-close" class="btn" style="padding:4px 8px;">
+      <span class="material-icons">close</span>
+    </button>
+  `;
+
+  const body = document.createElement("div");
+
+  if (!logs || logs.length === 0) {
+    body.innerHTML = `<p style="color:#6b7280; margin:0.5rem 0;">Sin ejecuciones registradas aún.</p>`;
+  } else {
+    const list = document.createElement("div");
+    logs.forEach(entry => {
+      const item = document.createElement("div");
+      item.style.borderBottom = "1px solid #e5e7eb";
+      item.style.padding = "0.5rem 0";
+
+      const date = entry.executed_at || "";
+      const result = entry.result || "";
+      const message = entry.message || "";
+      const eventDevice = entry.event?.device_id || "";
+      const payloadPreview = entry.event?.payload
+        ? JSON.stringify(entry.event.payload).slice(0, 80) + "..."
+        : "";
+
+      item.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <div style="font-size:0.85rem; color:#4b5563;">${date}</div>
+            <div style="font-size:0.9rem; font-weight:500;">${result}</div>
+            <div style="font-size:0.8rem; color:#6b7280;">${message}</div>
+          </div>
+          <div style="text-align:right; max-width:50%; font-size:0.75rem; color:#6b7280;">
+            ${eventDevice ? `<div>Dispositivo: <b>${eventDevice}</b></div>` : ""}
+            ${payloadPreview ? `<div>Payload: <code>${payloadPreview}</code></div>` : ""}
+          </div>
+        </div>
+      `;
+      list.appendChild(item);
+    });
+    body.appendChild(list);
+  }
+
+  card.appendChild(title);
+  card.appendChild(body);
+  overlay.appendChild(card);
+  document.body.appendChild(overlay);
+
+  const closeBtn = document.getElementById("log-modal-close");
+  if (closeBtn) {
+    closeBtn.onclick = () => overlay.remove();
+  }
+  overlay.onclick = (e) => {
+    if (e.target === overlay) overlay.remove();
+  };
+}
+
 async function createAutomationFromForm(e) {
   e.preventDefault();
 
@@ -305,6 +489,13 @@ async function createAutomationFromForm(e) {
   const actionType   = document.getElementById("autoActionType");
   const targetSelect = document.getElementById("autoTarget");
   const msgEl        = document.getElementById("automationMessage");
+  const form         = document.getElementById("automationForm");
+  const nameInput    = document.getElementById("autoName");
+  const descInput    = document.getElementById("autoDescription");
+
+  // ⏰ nuevos campos de tiempo
+  const timeFromInput    = document.getElementById("autoTimeFrom");
+  const timeToInput      = document.getElementById("autoTimeTo");
 
   if (!sensorSelect || !fieldInput || !valueInput || !actionType || !targetSelect) {
     console.error("Faltan elementos del formulario de automatización");
@@ -319,19 +510,24 @@ async function createAutomationFromForm(e) {
   const actionTarget = targetSelect.value;
   const actionTypeVal = actionType.value;
 
-  // Nombre simple automático
-  const ruleName = `Regla ${deviceId}.${fieldName} == ${rawValue}`;
+  const customName = nameInput ? nameInput.value.trim() : "";
+  const customDesc = descInput ? descInput.value.trim() : "";
 
-  // Payload avanzado tipo ECA (con 'legacy' para compatibilidad hacia atrás)
+  const fallbackName = `Regla ${deviceId}.${fieldName} == ${rawValue}`;
+  const ruleName = customName || fallbackName;
+
+  // 🔥 aquí definimos timeFrom y timeTo ANTES de usarlos
+  const timeFrom = timeFromInput ? timeFromInput.value : "";
+  const timeTo   = timeToInput   ? timeToInput.value   : "";
+
   const payload = {
     name: ruleName,
-    description: "",
+    description: customDesc,
     enabled: true,
     priority: 10,
     trigger_mode: "ANY",
     cooldown_seconds: 5,
 
-    // Un solo trigger basado en sensor/field/value
     triggers: [
       {
         alias: "sensor_trigger",
@@ -347,17 +543,15 @@ async function createAutomationFromForm(e) {
       }
     ],
 
-    // Sin condiciones extra por ahora (siempre true)
+    // 👇 condiciones: intervalo de tiempo + luz apagada
     conditions: {
-      type: "group",
-      operator: "AND",
-      children: []
+      time_enabled: !!(timeFrom && timeTo),          // solo si ambos están llenos
+      time_from: timeFrom || null,                   // "HH:MM"
+      time_to:   timeTo   || null,                   // "HH:MM"
     },
 
-    // Acciones: se construyen desde el tipo seleccionado
     actions: buildActionsFromForm(actionTypeVal, actionTarget),
 
-    // Campo legacy para que el backend pueda seguir soportando el formato antiguo si quiere
     legacy: {
       trigger: {
         type: "sensor_event",
@@ -373,23 +567,44 @@ async function createAutomationFromForm(e) {
   };
 
   try {
-    const res = await fetch(API_AUTOMATIONS, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
+    let res;
+    if (currentAutomationId) {
+      // modo edición
+      res = await fetch(`${API_AUTOMATIONS}/${currentAutomationId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+    } else {
+      // modo creación
+      res = await fetch(API_AUTOMATIONS, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+    }
 
-    if (!res.ok) throw new Error("Error al crear automatización");
+    if (!res.ok) throw new Error("Error al guardar la automatización");
 
     if (msgEl) {
-      msgEl.textContent = "Automatización guardada correctamente";
+      msgEl.textContent = currentAutomationId
+        ? "Automatización actualizada correctamente"
+        : "Automatización guardada correctamente";
       msgEl.style.color = "green";
     }
 
-    e.target.reset();
+    currentAutomationId = null;
+    currentAutomationName = "";
+
+    if (form) {
+      form.reset();
+      const submitBtn = form.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.innerHTML = `<span class="material-icons">save</span> Guardar`;
+    }
+
     await loadAutomations();
   } catch (err) {
-    console.error("Error creando automatización", err);
+    console.error("Error guardando automatización", err);
     if (msgEl) {
       msgEl.textContent = "Error al guardar la automatización";
       msgEl.style.color = "red";
@@ -397,7 +612,8 @@ async function createAutomationFromForm(e) {
   }
 }
 
-// Helpers para valores/acciones de automatizaciones
+
+// Helpers
 function parseVal(v) {
   if (typeof v !== "string") return v;
   const lower = v.toLowerCase();
@@ -438,3 +654,9 @@ function buildActionsFromForm(actionType, targetDeviceId) {
   return actions;
 }
 
+function extractDeviceIdFromTopic(topic) {
+  if (!topic) return null;
+  const parts = topic.split("/");
+  if (parts.length >= 2) return parts[1];
+  return null;
+}

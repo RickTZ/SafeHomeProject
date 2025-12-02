@@ -112,6 +112,13 @@ def init_db():
         """
     )
 
+    # Columna para flags de condiciones simples
+    try:
+        cur.execute("ALTER TABLE automation_rules ADD COLUMN condition_flags_json TEXT")
+    except sqlite3.OperationalError:
+        # Ya existe, ignoramos
+        pass
+
     conn.commit()
     conn.close()
 
@@ -187,14 +194,13 @@ class AutomationCreate(BaseModel):
     cooldown_seconds: int = 0
 
     triggers: List[TriggerModel]
-    conditions: Dict[str, Any] | None = None  # todavía no se usan para el motor
+    conditions: Dict[str, Any] | None = None
     actions: List[ActionModel]
 
     legacy: Dict[str, Any] | None = None
 
 
 # --- MOTOR ECA: funciones auxiliares ---
-
 
 def _parse_value(value_str: Optional[str], value_type: Optional[str]) -> Any:
     if value_str is None:
@@ -210,7 +216,6 @@ def _parse_value(value_str: Optional[str], value_type: Optional[str]) -> Any:
             return float(value_str)
         except ValueError:
             return value_str
-    # string / default
     return value_str
 
 
@@ -237,6 +242,44 @@ def _compare(op: Optional[str], left: Any, right: Any) -> bool:
     return False
 
 
+def extract_device_id_from_topic(topic: Optional[str]) -> Optional[str]:
+    if not topic:
+        return None
+    parts = topic.split("/")
+    if len(parts) >= 2:
+        return parts[1]
+    return None
+
+def is_now_in_time_range(time_from: str, time_to: str) -> bool:
+    """
+    Devuelve True si la hora local actual está dentro del rango [time_from, time_to).
+    time_from y time_to vienen en formato 'HH:MM'.
+    Soporta rangos que cruzan medianoche (ej: 22:00–06:00).
+    """
+    try:
+        h_from, m_from = map(int, time_from.split(":"))
+        h_to,   m_to   = map(int, time_to.split(":"))
+    except Exception:
+        # Si el formato está mal, no aplicamos la restricción (consideramos siempre dentro)
+        return True
+
+    now = datetime.now()
+    now_minutes   = now.hour * 60 + now.minute
+    from_minutes  = h_from * 60 + m_from
+    to_minutes    = h_to   * 60 + m_to
+
+    if from_minutes == to_minutes:
+        # rango vacío → consideramos que no restringe
+        return True
+
+    if from_minutes < to_minutes:
+        # rango normal dentro del mismo día: [from, to)
+        return from_minutes <= now_minutes < to_minutes
+    else:
+        # rango que cruza medianoche: ej. 22:00–06:00
+        return now_minutes >= from_minutes or now_minutes < to_minutes
+
+
 def log_rule_execution(rule_id: int, result: str, message: str, event: Dict[str, Any], actions: List[Dict[str, Any]]):
     conn = get_db_conn()
     try:
@@ -261,17 +304,10 @@ def log_rule_execution(rule_id: int, result: str, message: str, event: Dict[str,
 
 
 def run_actions_async(rule_id: int, actions: List[sqlite3.Row], start_index: int = 0):
-    """
-    Ejecuta las acciones de la regla en secuencia.
-    Soporta:
-      - MQTT_PUBLISH
-      - DELAY (no bloqueante, usa threading.Timer)
-    """
     for i in range(start_index, len(actions)):
         a = actions[i]
         a_type = a["type"]
 
-        # Acción de delay: programa las acciones siguientes y termina
         if a_type == "DELAY":
             delay_ms = a["delay_ms"] or 0
             delay_s = delay_ms / 1000.0
@@ -283,7 +319,6 @@ def run_actions_async(rule_id: int, actions: List[sqlite3.Row], start_index: int
             )
             timer.daemon = True
             timer.start()
-            # registramos en log solo la propia acción de delay
             log_rule_execution(
                 rule_id,
                 "SUCCESS",
@@ -293,7 +328,6 @@ def run_actions_async(rule_id: int, actions: List[sqlite3.Row], start_index: int
             )
             break
 
-        # Acción MQTT
         elif a_type == "MQTT_PUBLISH":
             topic = a["mqtt_topic"]
             payload = a["mqtt_payload_template"] or ""
@@ -307,7 +341,6 @@ def run_actions_async(rule_id: int, actions: List[sqlite3.Row], start_index: int
                     actions=[{"id": a["id"], "type": "MQTT_PUBLISH", "topic": topic, "payload": payload}],
                 )
         else:
-            # Por ahora ignoramos tipos no implementados
             log_rule_execution(
                 rule_id,
                 "SKIPPED",
@@ -318,14 +351,6 @@ def run_actions_async(rule_id: int, actions: List[sqlite3.Row], start_index: int
 
 
 def process_automation_event(device_id: str, payload: Dict[str, Any]):
-    """
-    Motor ECA simple:
-      - Busca reglas activas con triggers MQTT para este device_id.
-      - Solo soporta reglas con UN trigger (como las que crea tu UI actual).
-      - Evalúa campo/operador/valor del trigger contra el payload.
-      - Respeta cooldown_seconds.
-      - Ejecuta acciones si se cumplen condiciones.
-    """
     event = {
         "device_id": device_id,
         "payload": payload,
@@ -336,10 +361,10 @@ def process_automation_event(device_id: str, payload: Dict[str, Any]):
     try:
         cur = conn.cursor()
 
-        # Buscar reglas activas que tengan triggers para este dispositivo
         cur.execute(
             """
-            SELECT DISTINCT r.id, r.name, r.cooldown_seconds, r.last_trigger_at, r.trigger_mode
+            SELECT DISTINCT r.id, r.name, r.cooldown_seconds, r.last_trigger_at,
+                            r.trigger_mode, r.condition_flags_json
             FROM automation_rules r
             JOIN automation_rule_triggers t ON r.id = t.rule_id
             WHERE r.enabled = 1
@@ -356,18 +381,22 @@ def process_automation_event(device_id: str, payload: Dict[str, Any]):
             cooldown = r["cooldown_seconds"] or 0
             last_trig = r["last_trigger_at"]
 
-            # cooldown
+            flags: Dict[str, Any] = {}
+            if r["condition_flags_json"]:
+                try:
+                    flags = json.loads(r["condition_flags_json"])
+                except Exception:
+                    flags = {}
+
             if last_trig:
                 try:
                     last_dt = datetime.fromisoformat(last_trig)
                     diff = (datetime.utcnow() - last_dt).total_seconds()
                     if diff < cooldown:
-                        # aún en cooldown, saltamos
                         continue
                 except Exception:
                     pass
 
-            # Cargar triggers de la regla
             tcur = conn.cursor()
             tcur.execute(
                 "SELECT * FROM automation_rule_triggers WHERE rule_id = ? ORDER BY id",
@@ -377,7 +406,6 @@ def process_automation_event(device_id: str, payload: Dict[str, Any]):
             if len(triggers_db) == 0:
                 continue
 
-            # Por ahora solo soportamos reglas de un trigger; si hay más, ignoramos la regla
             if len(triggers_db) > 1:
                 print(f"[AUTOMATION] Regla {rule_id} tiene {len(triggers_db)} triggers; por ahora se ignora en el motor.")
                 continue
@@ -391,17 +419,31 @@ def process_automation_event(device_id: str, payload: Dict[str, Any]):
                 continue
 
             if field not in payload:
-                # el payload no trae el campo, no aplica la regla
                 continue
 
             current_val = payload[field]
 
-            # Si el valor de trigger es número y el actual es bool/string, se intentará comparar igual
-            # (float(True) = 1.0, etc). Para casos simples basta.
             if not _compare(op, current_val, trig_val):
                 continue
 
-            # Si llegó aquí: el trigger se cumplió -> ejecutamos acciones
+            # --- CONDICIONES (C del ECA) ---
+
+            # 1) Intervalo horario personalizado
+            time_enabled = flags.get("time_enabled")
+            time_from = flags.get("time_from")
+            time_to   = flags.get("time_to")
+
+            if time_enabled and time_from and time_to:
+                if not is_now_in_time_range(time_from, time_to):
+                    # fuera del intervalo → no ejecutamos la regla
+                    continue
+            else:
+                # compatibilidad: si no hay intervalo pero existe night_only=true,
+                # aplicamos 20:00–06:00 como antes
+                if flags.get("night_only"):
+                    if not is_now_in_time_range("20:00", "06:00"):
+                        continue
+
             acur = conn.cursor()
             acur.execute(
                 "SELECT * FROM automation_rule_actions WHERE rule_id = ? AND enabled = 1 ORDER BY action_order",
@@ -411,7 +453,6 @@ def process_automation_event(device_id: str, payload: Dict[str, Any]):
             if not actions_db:
                 continue
 
-            # Actualizar last_trigger_at
             cur2 = conn.cursor()
             cur2.execute(
                 "UPDATE automation_rules SET last_trigger_at = datetime('now') WHERE id = ?",
@@ -419,10 +460,8 @@ def process_automation_event(device_id: str, payload: Dict[str, Any]):
             )
             conn.commit()
 
-            # Ejecutar acciones de forma asíncrona
             run_actions_async(rule_id, actions_db, start_index=0)
 
-            # Loggear disparo
             log_rule_execution(
                 rule_id,
                 "TRIGGERED",
@@ -437,7 +476,6 @@ def process_automation_event(device_id: str, payload: Dict[str, Any]):
 
 # --- MQTT HANDLERS ---
 
-
 def on_connect(client, userdata, flags, rc):
     print("Conectado a MQTT con código:", rc)
     client.subscribe(f"{Z2M_PREFIX}/bridge/devices")
@@ -450,7 +488,6 @@ def on_message(client, userdata, msg):
     topic = msg.topic
     payload_raw = msg.payload.decode("utf-8", errors="ignore")
 
-    # 1) Lista de dispositivos
     if topic == f"{Z2M_PREFIX}/bridge/devices":
         try:
             devs = json.loads(payload_raw)
@@ -476,7 +513,6 @@ def on_message(client, userdata, msg):
         print(f"Actualizados {len(devices)} dispositivos")
 
     else:
-        # Tópicos tipo zigbee2mqtt/<friendly_name>
         parts = topic.split("/")
         if len(parts) == 2 and parts[0] == Z2M_PREFIX:
             friendly = parts[1]
@@ -485,7 +521,6 @@ def on_message(client, userdata, msg):
             except json.JSONDecodeError:
                 return
 
-            # Guardar último estado envuelto en "state"
             states[friendly] = {"state": data}
 
             if friendly not in devices:
@@ -496,14 +531,12 @@ def on_message(client, userdata, msg):
                     "ieee_address": None,
                 }
 
-            # 🔥 Motor de automatizaciones: procesar este evento
             try:
                 process_automation_event(friendly, data)
             except Exception as e:
                 print("[AUTOMATION] Error procesando evento:", e)
 
 
-# Crear cliente MQTT
 mqtt_client = mqtt.Client()
 mqtt_client.on_connect = on_connect
 mqtt_client.on_message = on_message
@@ -513,7 +546,6 @@ mqtt_thread = threading.Thread(target=mqtt_client.loop_forever, daemon=True)
 mqtt_thread.start()
 
 # --- ENDPOINTS DISPOSITIVOS / ESTADO ---
-
 
 @app.get("/api/devices", response_model=List[Device])
 def get_devices():
@@ -544,7 +576,6 @@ def set_device(device_id: str, payload: SwitchPayload):
 
 
 # --- CÁMARA: SNAPSHOT + STREAM ---
-
 
 CAMERA_RTSP = "rtsp://admin:ricktz2025@192.168.1.128:554/h264Preview_01_sub"
 
@@ -603,7 +634,6 @@ def camera_stream():
 
 # --- ENDPOINTS AUTOMATIZACIONES (CRUD) ---
 
-
 @app.get("/api/automations")
 def list_automations():
     conn = get_db_conn()
@@ -611,7 +641,8 @@ def list_automations():
         cur = conn.cursor()
         cur.execute(
             """
-            SELECT id, name, description, enabled, priority, trigger_mode, cooldown_seconds
+            SELECT id, name, description, enabled, priority, trigger_mode,
+                   cooldown_seconds, condition_flags_json
             FROM automation_rules
             WHERE deleted = 0
             ORDER BY id DESC
@@ -623,7 +654,6 @@ def list_automations():
         for r in rows:
             rule_id = r["id"]
 
-            # Triggers
             tcur = conn.cursor()
             tcur.execute(
                 "SELECT * FROM automation_rule_triggers WHERE rule_id = ? ORDER BY id",
@@ -648,7 +678,6 @@ def list_automations():
                     }
                 )
 
-            # Acciones
             acur = conn.cursor()
             acur.execute(
                 "SELECT * FROM automation_rule_actions WHERE rule_id = ? ORDER BY action_order",
@@ -667,6 +696,8 @@ def list_automations():
                     }
                 )
 
+            flags = json.loads(r["condition_flags_json"]) if r["condition_flags_json"] else {}
+
             result.append(
                 {
                     "id": rule_id,
@@ -678,10 +709,91 @@ def list_automations():
                     "cooldown_seconds": r["cooldown_seconds"],
                     "triggers": triggers,
                     "actions": actions,
+                    "conditions": flags,
                 }
             )
 
         return result
+    finally:
+        conn.close()
+
+
+@app.get("/api/automations/{rule_id}")
+def get_automation(rule_id: int):
+    conn = get_db_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT id, name, description, enabled, priority, trigger_mode,
+                   cooldown_seconds, condition_flags_json
+            FROM automation_rules
+            WHERE deleted = 0 AND id = ?
+            """,
+            (rule_id,),
+        )
+        r = cur.fetchone()
+        if not r:
+            raise HTTPException(status_code=404, detail="Regla no encontrada")
+
+        rule_id = r["id"]
+
+        tcur = conn.cursor()
+        tcur.execute(
+            "SELECT * FROM automation_rule_triggers WHERE rule_id = ? ORDER BY id",
+            (rule_id,),
+        )
+        triggers_db = tcur.fetchall()
+        triggers = []
+        for t in triggers_db:
+            triggers.append(
+                {
+                    "id": t["id"],
+                    "alias": t["alias"],
+                    "source_type": t["source_type"],
+                    "mqtt_topic": t["mqtt_topic"],
+                    "device_id": t["device_id"],
+                    "event_type": t["event_type"],
+                    "field": t["field"],
+                    "operator": t["operator"],
+                    "value": t["value"],
+                    "value_type": t["value_type"],
+                    "window_seconds": t["window_seconds"],
+                }
+            )
+
+        acur = conn.cursor()
+        acur.execute(
+            "SELECT * FROM automation_rule_actions WHERE rule_id = ? ORDER BY action_order",
+            (rule_id,),
+        )
+        actions_db = acur.fetchall()
+        actions = []
+        for a in actions_db:
+            actions.append(
+                {
+                    "id": a["id"],
+                    "type": a["type"],
+                    "mqtt_topic": a["mqtt_topic"],
+                    "mqtt_payload_template": a["mqtt_payload_template"],
+                    "delay_ms": a["delay_ms"],
+                }
+            )
+
+        flags = json.loads(r["condition_flags_json"]) if r["condition_flags_json"] else {}
+
+        return {
+            "id": rule_id,
+            "name": r["name"],
+            "description": r["description"],
+            "enabled": bool(r["enabled"]),
+            "priority": r["priority"],
+            "trigger_mode": r["trigger_mode"],
+            "cooldown_seconds": r["cooldown_seconds"],
+            "triggers": triggers,
+            "actions": actions,
+            "conditions": flags,
+        }
     finally:
         conn.close()
 
@@ -693,11 +805,14 @@ def create_automation(payload: AutomationCreate):
         cur = conn.cursor()
         conn.execute("BEGIN")
 
+        flags_json = json.dumps(payload.conditions or {}, ensure_ascii=False)
+
         cur.execute(
             """
             INSERT INTO automation_rules
-              (name, description, enabled, priority, trigger_mode, cooldown_seconds)
-            VALUES (?, ?, ?, ?, ?, ?)
+              (name, description, enabled, priority, trigger_mode,
+               cooldown_seconds, condition_flags_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload.name,
@@ -706,11 +821,11 @@ def create_automation(payload: AutomationCreate):
                 payload.priority,
                 payload.trigger_mode,
                 payload.cooldown_seconds,
+                flags_json,
             ),
         )
         rule_id = cur.lastrowid
 
-        # Triggers
         for t in payload.triggers:
             cur.execute(
                 """
@@ -734,7 +849,6 @@ def create_automation(payload: AutomationCreate):
                 ),
             )
 
-        # Acciones
         order = 0
         for a in payload.actions:
             cur.execute(
@@ -775,6 +889,145 @@ def create_automation(payload: AutomationCreate):
         conn.close()
 
 
+@app.put("/api/automations/{rule_id}")
+def update_automation(rule_id: int, payload: AutomationCreate):
+    conn = get_db_conn()
+    try:
+        cur = conn.cursor()
+        conn.execute("BEGIN")
+
+        cur.execute(
+            "SELECT id FROM automation_rules WHERE id = ? AND deleted = 0",
+            (rule_id,),
+        )
+        exists = cur.fetchone()
+        if not exists:
+            raise HTTPException(status_code=404, detail="Regla no encontrada")
+
+        flags_json = json.dumps(payload.conditions or {}, ensure_ascii=False)
+
+        cur.execute(
+            """
+            UPDATE automation_rules
+            SET name = ?, description = ?, enabled = ?, priority = ?,
+                trigger_mode = ?, cooldown_seconds = ?, condition_flags_json = ?,
+                updated_at = datetime('now')
+            WHERE id = ?
+            """,
+            (
+                payload.name,
+                payload.description or "",
+                1 if payload.enabled else 0,
+                payload.priority,
+                payload.trigger_mode,
+                payload.cooldown_seconds,
+                flags_json,
+                rule_id,
+            ),
+        )
+
+        cur.execute("DELETE FROM automation_rule_triggers WHERE rule_id = ?", (rule_id,))
+        cur.execute("DELETE FROM automation_rule_actions WHERE rule_id = ?", (rule_id,))
+
+        for t in payload.triggers:
+            cur.execute(
+                """
+                INSERT INTO automation_rule_triggers
+                  (rule_id, alias, source_type, mqtt_topic, device_id, event_type,
+                   field, operator, value, value_type, window_seconds)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rule_id,
+                    t.alias,
+                    t.source_type,
+                    t.mqtt_topic,
+                    t.device_id,
+                    t.event_type,
+                    t.field,
+                    t.operator,
+                    str(t.value) if t.value is not None else None,
+                    t.value_type,
+                    t.window_seconds,
+                ),
+            )
+
+        order = 0
+        for a in payload.actions:
+            cur.execute(
+                """
+                INSERT INTO automation_rule_actions
+                  (rule_id, action_order, type,
+                   mqtt_topic, mqtt_payload_template, delay_ms,
+                   http_url, http_method, http_body_template, http_headers_json,
+                   db_table, db_values_json,
+                   stop_on_failure, enabled)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rule_id,
+                    order,
+                    a.type,
+                    a.mqtt_topic,
+                    a.mqtt_payload_template,
+                    a.delay_ms,
+                    a.http_url,
+                    a.http_method,
+                    a.http_body_template,
+                    a.http_headers_json,
+                    a.db_table,
+                    a.db_values_json,
+                    1 if (a.stop_on_failure is not False) else 0,
+                    1 if (a.enabled is not False) else 0,
+                ),
+            )
+            order += 1
+
+        conn.commit()
+        return {"id": rule_id, "status": "updated"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        conn.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/automations/{rule_id}/enable")
+def enable_automation(rule_id: int):
+    conn = get_db_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE automation_rules SET enabled = 1 WHERE id = ? AND deleted = 0",
+            (rule_id,),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Regla no encontrada")
+        conn.commit()
+        return {"status": "enabled"}
+    finally:
+        conn.close()
+
+
+@app.post("/api/automations/{rule_id}/disable")
+def disable_automation(rule_id: int):
+    conn = get_db_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE automation_rules SET enabled = 0 WHERE id = ? AND deleted = 0",
+            (rule_id,),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Regla no encontrada")
+        conn.commit()
+        return {"status": "disabled"}
+    finally:
+        conn.close()
+
+
 @app.delete("/api/automations/{rule_id}")
 def delete_automation(rule_id: int):
     conn = get_db_conn()
@@ -785,5 +1038,40 @@ def delete_automation(rule_id: int):
             raise HTTPException(status_code=404, detail="Regla no encontrada")
         conn.commit()
         return {"status": "deleted"}
+    finally:
+        conn.close()
+
+
+@app.get("/api/automations/{rule_id}/log")
+def get_automation_log(rule_id: int, limit: int = 20):
+    conn = get_db_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT id, executed_at, result, message,
+                   event_snapshot_json, actions_executed_json
+            FROM automation_rule_execution_log
+            WHERE rule_id = ?
+            ORDER BY executed_at DESC
+            LIMIT ?
+            """,
+            (rule_id, limit),
+        )
+        rows = cur.fetchall()
+
+        logs = []
+        for r in rows:
+            logs.append(
+                {
+                    "id": r["id"],
+                    "executed_at": r["executed_at"],
+                    "result": r["result"],
+                    "message": r["message"],
+                    "event": json.loads(r["event_snapshot_json"]) if r["event_snapshot_json"] else None,
+                    "actions": json.loads(r["actions_executed_json"]) if r["actions_executed_json"] else None,
+                }
+            )
+        return logs
     finally:
         conn.close()
