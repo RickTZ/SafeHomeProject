@@ -79,7 +79,7 @@
               <h2>Sensores</h2>
             </div>
             <div id="sensorsList" class="sensors-list">
-              </div>
+            </div>
           </section>
         </div>
 
@@ -104,26 +104,45 @@
             <input type="text" id="autoDescription" placeholder="Opcional" />
           </div>
 
+          <!-- NUEVO: tipo de disparador -->
           <div class="form-group">
-            <label>SI el dispositivo...</label>
-            <select id="autoSensor" required><option>Cargando...</option></select>
+            <label>Tipo de disparador</label>
+            <select id="autoTriggerType">
+              <option value="sensor">Basado en sensor</option>
+              <option value="schedule">Solo horario</option>
+            </select>
           </div>
-          <div class="form-group">
-            <label>TIENE el campo...</label>
-            <input type="text" id="autoField" placeholder="occupancy / contact" required />
-          </div>
-          <div class="form-group">
-            <label>IGUAL A...</label>
-            <input type="text" id="autoValue" placeholder="true / false" required />
+
+          <!-- Bloque que se oculta cuando el disparador es solo horario -->
+          <div id="sensorTriggerBlock">
+            <div class="form-group">
+              <label>SI el dispositivo...</label>
+              <select id="autoSensor" required><option>Cargando...</option></select>
+            </div>
+
+            <div class="form-group">
+              <label>TIENE el campo...</label>
+              <select id="autoField" required>
+                <option value="">Selecciona un campo</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label>IGUAL A...</label>
+              <input type="text" id="autoValue" placeholder="true / false" list="autoValueOptions" required />
+              <datalist id="autoValueOptions"></datalist>
+            </div>
           </div>
 
           <div class="form-group">
-            <label>Aplicar solo entre:</label>
+            <label>Aplicar solo entre / a la hora:</label>
             <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
               <input type="time" id="autoTimeFrom">
               <span>y</span>
               <input type="time" id="autoTimeTo">
-              <small style="color:#6b7280;">(dejar vacío para sin límite horario)</small>
+              <small style="color:#6b7280;">
+                Para reglas horarias, usa solo la hora de inicio (primer campo).
+              </small>
             </div>
           </div>
 
@@ -172,21 +191,21 @@
       </section>
     </div>
 
-  </div> <div id="camera-modal" class="modal hidden">
-  <div class="modal-content">
-    <span id="camera-modal-close" class="close">&times;</span>
-    <img
-      id="camera-live"
-      src=""
-      alt="Cámara en vivo"
-    />
   </div>
-</div>
 
+  <div id="camera-modal" class="modal hidden">
+    <div class="modal-content">
+      <span id="camera-modal-close" class="close">&times;</span>
+      <img
+        id="camera-live"
+        src=""
+        alt="Cámara en vivo"
+      />
+    </div>
   </div>
+
   <script src="app.js"></script>
   <script>
-    // Tabs
     function openTab(tabName) {
       document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -196,9 +215,8 @@
       if (tabName === 'home') btns[0].classList.add('active');
       else btns[1].classList.add('active');
     }
-
-    // No añadimos NADA de cámara aquí; todo está en app.js
   </script>
 </body>
 </html>
+
 

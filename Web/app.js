@@ -19,6 +19,7 @@ const sensorsList = document.getElementById("sensorsList");
 
 let allDevices = [];
 let sensors = [];
+const sensorStates = {}; // cache de estados por dispositivo
 
 // estado para edición de automatizaciones
 let currentAutomationId = null;
@@ -30,7 +31,10 @@ let currentAutomationName = "";
   await updateSwitchState();
   startSensorsPolling();
   await loadAutomations();
-  
+
+  // después de cargar dispositivos
+  onAutomationSensorChange().catch(console.error);
+
   if (mainSwitchToggle) {
     mainSwitchToggle.addEventListener('change', (e) => {
       const cmd = e.target.checked ? "ON" : "OFF";
@@ -40,6 +44,26 @@ let currentAutomationName = "";
 
   const form = document.getElementById("automationForm");
   if (form) form.addEventListener("submit", createAutomationFromForm);
+
+  // Eventos de selects de automatización (sensor -> campos -> valores)
+  const autoSensorSelect = document.getElementById("autoSensor");
+  const autoFieldSelect  = document.getElementById("autoField");
+  if (autoSensorSelect) {
+    autoSensorSelect.addEventListener("change", onAutomationSensorChange);
+  }
+  if (autoFieldSelect) {
+    autoFieldSelect.addEventListener("change", onAutomationFieldChange);
+  }
+
+const triggerTypeSelect = document.getElementById("autoTriggerType");
+if (triggerTypeSelect) {
+  triggerTypeSelect.addEventListener("change", () => {
+    setTriggerTypeUI(triggerTypeSelect.value);
+  });
+  setTriggerTypeUI(triggerTypeSelect.value);
+}
+
+
 })();
 
 // --- CÁMARA ---
@@ -165,6 +189,7 @@ async function updateSensorState(sensor) {
     if (res.ok) {
       const data = await res.json();
       const s = data.state || {};
+      sensorStates[sensor.device_id] = s;
 
       if (typeof s.occupancy === "boolean") {
         stateSpan.textContent = s.occupancy ? "DETECTADO" : "Despejado";
@@ -229,14 +254,21 @@ async function loadAutomations() {
       const name = auto.name || `Regla #${auto.id || "?"}`;
 
       let triggerText = "-";
-      if (auto.trigger) {
-        triggerText = `<small>${auto.trigger.device_id}</small><br><b>${auto.trigger.field} == ${String(auto.trigger.value)}</b>`;
-      } else if (Array.isArray(auto.triggers) && auto.triggers.length > 0) {
+      if (Array.isArray(auto.triggers) && auto.triggers.length > 0) {
         const t0 = auto.triggers[0];
-        const dev = t0.device_id || t0.alias || "trigger";
-        const val = t0.value !== undefined ? t0.value : "";
-        const field = t0.field || "";
-        triggerText = `<small>${dev}</small><br><b>${field} ${t0.operator || "=="} ${String(val)}</b>`;
+
+        if (t0.source_type === "SCHEDULE") {
+          const flags = auto.conditions || {};
+          const tf = flags.time_from || "-";
+          triggerText = `<small>Horario</small><br><b>A las ${tf}</b>`;
+        } else {
+          const dev = t0.device_id || t0.alias || "trigger";
+          const val = t0.value !== undefined ? t0.value : "";
+          const field = t0.field || "";
+          triggerText = `<small>${dev}</small><br><b>${field} ${t0.operator || "=="} ${String(val)}</b>`;
+        }
+      } else if (auto.trigger) {
+        triggerText = `<small>${auto.trigger.device_id}</small><br><b>${auto.trigger.field} == ${String(auto.trigger.value)}</b>`;
       }
 
       let actionText = "-";
@@ -325,6 +357,7 @@ window.editAutomation = async (id) => {
     const descInput    = document.getElementById("autoDescription");
     const timeFromInput    = document.getElementById("autoTimeFrom");
     const timeToInput      = document.getElementById("autoTimeTo");
+    const triggerTypeSelect = document.getElementById("autoTriggerType");
 
     if (msgEl) {
       msgEl.textContent = `Editando: ${currentAutomationName}`;
@@ -337,10 +370,24 @@ window.editAutomation = async (id) => {
     const t0 = Array.isArray(rule.triggers) && rule.triggers.length > 0 ? rule.triggers[0] : null;
     const a0 = Array.isArray(rule.actions) && rule.actions.length > 0 ? rule.actions[0] : null;
 
-    if (t0) {
+    const isSchedule = t0 && t0.source_type === "SCHEDULE";
+
+    if (triggerTypeSelect) {
+      triggerTypeSelect.value = isSchedule ? "schedule" : "sensor";
+      setTriggerTypeUI(triggerTypeSelect.value);
+    }
+
+    if (!isSchedule && t0) {
       if (sensorSelect) sensorSelect.value = t0.device_id || sensorSelect.value;
       if (fieldInput) fieldInput.value = t0.field || "";
       if (valueInput) valueInput.value = t0.value ?? "";
+    } else {
+      // regla horaria: limpiamos campos de sensor
+      if (sensorSelect && sensorSelect.options.length > 0) {
+        sensorSelect.value = sensorSelect.options[0].value;
+      }
+      if (fieldInput) fieldInput.value = "";
+      if (valueInput) valueInput.value = "";
     }
 
     if (a0 && a0.type === "MQTT_PUBLISH") {
@@ -358,12 +405,9 @@ window.editAutomation = async (id) => {
 
     const flags = rule.conditions || {};
 
-    // intervalo personalizado
     if (timeFromInput) timeFromInput.value = flags.time_from || "";
     if (timeToInput)   timeToInput.value   = flags.time_to   || "";
 
-    // compatibilidad: si no hay time_from/time_to pero venía night_only = true,
-    // podemos prellenar 20:00–06:00
     if (!flags.time_from && !flags.time_to && flags.night_only) {
       if (timeFromInput) timeFromInput.value = "20:00";
       if (timeToInput)   timeToInput.value   = "06:00";
@@ -480,8 +524,175 @@ function showLogModal(ruleName, logs) {
   };
 }
 
+function setTriggerTypeUI(triggerType) {
+  const sensorBlock  = document.getElementById("sensorTriggerBlock");
+  const sensorSelect = document.getElementById("autoSensor");
+  const fieldSelect  = document.getElementById("autoField");
+  const valueInput   = document.getElementById("autoValue");
+
+  if (!sensorBlock) return;
+
+  if (triggerType === "schedule") {
+    // 🔹 Ocultamos el bloque de sensor
+    sensorBlock.style.display = "none";
+
+    // 🔹 Quitamos required de los campos de sensor
+    if (sensorSelect) sensorSelect.removeAttribute("required");
+    if (fieldSelect)  fieldSelect.removeAttribute("required");
+    if (valueInput)   valueInput.removeAttribute("required");
+  } else {
+    // 🔹 Mostramos el bloque de sensor
+    sensorBlock.style.display = "";
+
+    // 🔹 Volvemos a marcar required
+    if (sensorSelect) sensorSelect.setAttribute("required", "required");
+    if (fieldSelect)  fieldSelect.setAttribute("required", "required");
+    if (valueInput)   valueInput.setAttribute("required", "required");
+  }
+}
+
+
+async function onAutomationSensorChange() {
+  const sensorSelect = document.getElementById("autoSensor");
+  const fieldSelect  = document.getElementById("autoField");
+  const valueInput   = document.getElementById("autoValue");
+  const valueOptions = document.getElementById("autoValueOptions");
+  if (!sensorSelect || !fieldSelect) return;
+
+  const deviceId = sensorSelect.value;
+  if (!deviceId) return;
+
+  // 1) Buscar el dispositivo en la lista global
+  const device = (Array.isArray(allDevices)
+    ? allDevices.find(d => d.device_id === deviceId)
+    : null);
+
+  // 2) Estado cacheado o lo pedimos al backend
+  let state = sensorStates[deviceId];
+  if (!state) {
+    try {
+      const res = await fetch(`${API_BASE}/state/${deviceId}`);
+      if (res.ok) {
+        const data = await res.json();
+        state = data.state || {};
+        sensorStates[deviceId] = state;
+      } else {
+        state = {};
+      }
+    } catch (e) {
+      console.error("Error obteniendo estado del dispositivo para campos", e);
+      state = {};
+    }
+  }
+
+  // 3) Campos conocidos por tipo de sensor
+  const knownFields = getKnownFieldsForDevice(device);
+
+  // 4) Claves que realmente han aparecido en el estado
+  const stateFields = Object.keys(state || {});
+
+  // 5) Unión de ambos (sin duplicados)
+  const allFields = Array.from(new Set([...knownFields, ...stateFields]));
+
+  // 6) Rellenar el <select> de campos
+  fieldSelect.innerHTML = "";
+  if (valueInput) valueInput.value = "";
+  if (valueOptions) valueOptions.innerHTML = "";
+
+  if (allFields.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "Sin datos disponibles";
+    opt.disabled = true;
+    opt.selected = true;
+    fieldSelect.appendChild(opt);
+    return;
+  }
+
+  const placeholderOpt = document.createElement("option");
+  placeholderOpt.value = "";
+  placeholderOpt.textContent = "Selecciona un campo";
+  placeholderOpt.disabled = true;
+  placeholderOpt.selected = true;
+  fieldSelect.appendChild(placeholderOpt);
+
+  allFields.forEach(k => {
+    const opt = document.createElement("option");
+    opt.value = k;
+    opt.textContent = k;
+    fieldSelect.appendChild(opt);
+  });
+}
+
+async function onAutomationFieldChange() {
+  const sensorSelect = document.getElementById("autoSensor");
+  const fieldSelect  = document.getElementById("autoField");
+  const valueInput   = document.getElementById("autoValue");
+  const valueOptions = document.getElementById("autoValueOptions");
+  if (!sensorSelect || !fieldSelect || !valueInput || !valueOptions) return;
+
+  const deviceId = sensorSelect.value;
+  const field    = fieldSelect.value;
+  if (!deviceId || !field) return;
+
+  // Obtener estado cacheado o desde API
+  let state = sensorStates[deviceId];
+  if (!state) {
+    try {
+      const res = await fetch(`${API_BASE}/state/${deviceId}`);
+      if (res.ok) {
+        const data = await res.json();
+        state = data.state || {};
+        sensorStates[deviceId] = state;
+      } else {
+        state = {};
+      }
+    } catch (e) {
+      console.error("Error obteniendo estado para valores", e);
+      state = {};
+    }
+  }
+
+  const rawVal = state[field];
+  valueOptions.innerHTML = "";
+  valueInput.value = "";
+
+  // Campos típicamente booleanos aunque aún no haya valor
+  const booleanFieldNames = ["occupancy", "contact", "state", "presence", "open", "closed"];
+  const isBooleanField =
+    typeof rawVal === "boolean" || booleanFieldNames.includes(field.toLowerCase());
+
+  if (isBooleanField) {
+    ["true", "false"].forEach(v => {
+      const opt = document.createElement("option");
+      opt.value = v;
+      valueOptions.appendChild(opt);
+    });
+    return;
+  }
+
+  if (typeof rawVal === "number") {
+    const opt = document.createElement("option");
+    opt.value = String(rawVal);
+    valueOptions.appendChild(opt);
+    valueInput.value = String(rawVal);
+    return;
+  }
+
+  if (rawVal !== undefined && rawVal !== null) {
+    const opt = document.createElement("option");
+    opt.value = String(rawVal);
+    valueOptions.appendChild(opt);
+    valueInput.value = String(rawVal);
+    return;
+  }
+}
+
 async function createAutomationFromForm(e) {
   e.preventDefault();
+
+  const triggerTypeSelect = document.getElementById("autoTriggerType");
+  const triggerType = triggerTypeSelect ? triggerTypeSelect.value : "sensor";
 
   const sensorSelect = document.getElementById("autoSensor");
   const fieldInput   = document.getElementById("autoField");
@@ -492,43 +703,43 @@ async function createAutomationFromForm(e) {
   const form         = document.getElementById("automationForm");
   const nameInput    = document.getElementById("autoName");
   const descInput    = document.getElementById("autoDescription");
-
-  // ⏰ nuevos campos de tiempo
   const timeFromInput    = document.getElementById("autoTimeFrom");
   const timeToInput      = document.getElementById("autoTimeTo");
 
-  if (!sensorSelect || !fieldInput || !valueInput || !actionType || !targetSelect) {
-    console.error("Faltan elementos del formulario de automatización");
+  if (!actionType || !targetSelect) {
+    console.error("Faltan elementos de acción en el formulario de automatización");
     return;
   }
-
-  const deviceId  = sensorSelect.value;
-  const fieldName = fieldInput.value;
-  const rawValue  = valueInput.value;
-  const parsedVal = parseVal(rawValue);
-  const valueType = inferType(rawValue);
-  const actionTarget = targetSelect.value;
-  const actionTypeVal = actionType.value;
 
   const customName = nameInput ? nameInput.value.trim() : "";
   const customDesc = descInput ? descInput.value.trim() : "";
 
-  const fallbackName = `Regla ${deviceId}.${fieldName} == ${rawValue}`;
-  const ruleName = customName || fallbackName;
+  const actionTarget = targetSelect.value;
+  const actionTypeVal = actionType.value;
 
-  // 🔥 aquí definimos timeFrom y timeTo ANTES de usarlos
   const timeFrom = timeFromInput ? timeFromInput.value : "";
   const timeTo   = timeToInput   ? timeToInput.value   : "";
 
-  const payload = {
-    name: ruleName,
-    description: customDesc,
-    enabled: true,
-    priority: 10,
-    trigger_mode: "ANY",
-    cooldown_seconds: 5,
+  let triggers = [];
+  let legacyTrigger = {};
+  let ruleName = customName;
 
-    triggers: [
+  if (triggerType === "sensor") {
+    if (!sensorSelect || !fieldInput || !valueInput) {
+      console.error("Faltan elementos de sensor en el formulario");
+      return;
+    }
+
+    const deviceId  = sensorSelect.value;
+    const fieldName = fieldInput.value;
+    const rawValue  = valueInput.value;
+    const parsedVal = parseVal(rawValue);
+    const valueType = inferType(rawValue);
+
+    const fallbackName = `Regla ${deviceId}.${fieldName} == ${rawValue}`;
+    ruleName = ruleName || fallbackName;
+
+    triggers = [
       {
         alias: "sensor_trigger",
         source_type: "MQTT",
@@ -541,24 +752,88 @@ async function createAutomationFromForm(e) {
         value_type: valueType,
         window_seconds: 0
       }
-    ],
+    ];
 
-    // 👇 condiciones: intervalo de tiempo + luz apagada
-    conditions: {
-      time_enabled: !!(timeFrom && timeTo),          // solo si ambos están llenos
-      time_from: timeFrom || null,                   // "HH:MM"
-      time_to:   timeTo   || null,                   // "HH:MM"
-    },
+    legacyTrigger = {
+      type: "sensor_event",
+      device_id: deviceId,
+      field: fieldName,
+      value: parsedVal
+    };
+  } else {
+    // REGLA HORARIA (sin sensor)
+    if (!timeFrom) {
+      if (msgEl) {
+        msgEl.textContent = "Para reglas horarias debes indicar la hora de inicio.";
+        msgEl.style.color = "red";
+      }
+      return;
+    }
+
+    const fallbackName = `Regla horaria ${timeFrom}${timeTo ? " – " + timeTo : ""}`;
+    ruleName = ruleName || fallbackName;
+
+    triggers = [
+      {
+        alias: "schedule_trigger",
+        source_type: "SCHEDULE",
+        mqtt_topic: null,
+        device_id: null,
+        event_type: "time_tick",
+        field: null,
+        operator: null,
+        value: null,
+        value_type: null,
+        window_seconds: null
+      }
+    ];
+
+    legacyTrigger = {
+      type: "schedule",
+      time_from: timeFrom,
+      time_to: timeTo || null
+    };
+  }
+
+    // 🔹 Construimos las condiciones de tiempo de forma explícita
+  const conditions = {};
+
+  if (triggerType === "sensor") {
+    // Reglas basadas en sensor:
+    // - si NO hay horario → conditions vacío
+    // - si hay horario → guardamos desde/hasta
+    if (timeFrom && timeTo) {
+      conditions.time_from = timeFrom;
+      conditions.time_to   = timeTo;
+    }
+  } else {
+    // Reglas horarias:
+    // usamos al menos la hora de inicio
+    if (timeFrom) {
+      conditions.time_from = timeFrom;
+    }
+    if (timeTo) {
+      conditions.time_to = timeTo;
+    }
+  }
+
+  const payload = {
+    name: ruleName,
+    description: customDesc,
+    enabled: true,
+    priority: 10,
+    trigger_mode: "ANY",
+    cooldown_seconds: triggerType === "schedule" ? 60 : 5,
+
+    triggers: triggers,
+
+    // 👇 aquí usamos el objeto que acabamos de construir
+    conditions: conditions,
 
     actions: buildActionsFromForm(actionTypeVal, actionTarget),
 
     legacy: {
-      trigger: {
-        type: "sensor_event",
-        device_id: deviceId,
-        field: fieldName,
-        value: parsedVal
-      },
+      trigger: legacyTrigger,
       action: {
         type: actionTypeVal,
         target: actionTarget
@@ -566,17 +841,16 @@ async function createAutomationFromForm(e) {
     }
   };
 
+
   try {
     let res;
     if (currentAutomationId) {
-      // modo edición
       res = await fetch(`${API_AUTOMATIONS}/${currentAutomationId}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
     } else {
-      // modo creación
       res = await fetch(API_AUTOMATIONS, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -602,6 +876,13 @@ async function createAutomationFromForm(e) {
       if (submitBtn) submitBtn.innerHTML = `<span class="material-icons">save</span> Guardar`;
     }
 
+    // Reseteamos el tipo de disparador a sensor por defecto
+    const triggerTypeSelect2 = document.getElementById("autoTriggerType");
+    if (triggerTypeSelect2) {
+      triggerTypeSelect2.value = "sensor";
+      setTriggerTypeUI("sensor");
+    }
+
     await loadAutomations();
   } catch (err) {
     console.error("Error guardando automatización", err);
@@ -612,7 +893,6 @@ async function createAutomationFromForm(e) {
   }
 }
 
-
 // Helpers
 function parseVal(v) {
   if (typeof v !== "string") return v;
@@ -622,6 +902,33 @@ function parseVal(v) {
   const num = Number(v);
   if (!isNaN(num)) return num;
   return v;
+}
+
+function getKnownFieldsForDevice(device) {
+  const fields = new Set();
+  if (!device) return [];
+
+  const id    = (device.device_id || "").toLowerCase();
+  const model = (device.model      || "").toLowerCase();
+  const tag   = id + " " + model;
+
+  if (tag.includes("presen") || tag.includes("motion") || tag.includes("occupancy")) {
+    ["occupancy", "battery", "linkquality", "illuminance", "illuminance_lux"].forEach(f => fields.add(f));
+  }
+
+  if (tag.includes("door") || tag.includes("puerta") || tag.includes("contact")) {
+    ["contact", "battery", "linkquality"].forEach(f => fields.add(f));
+  }
+
+  if (tag.includes("prox") || tag.includes("distance") || tag.includes("range")) {
+    ["distance", "presence", "battery", "linkquality"].forEach(f => fields.add(f));
+  }
+
+  if (tag.includes("switch") || tag.includes("relay") || tag.includes("luz")) {
+    ["state", "power", "linkquality"].forEach(f => fields.add(f));
+  }
+
+  return Array.from(fields);
 }
 
 function inferType(raw) {
