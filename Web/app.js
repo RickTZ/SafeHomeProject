@@ -6,6 +6,7 @@ if (typeof API_BASE === "undefined") {
 const MAIN_SWITCH_ID = "switch_1";
 const API_AUTOMATIONS = `${API_BASE}/automations`;
 const baseUrl = "http://127.0.0.1:8000";
+
 const snapshotImg = document.getElementById("camera-snapshot");
 const liveImg   = document.getElementById("camera-live");
 const card      = document.getElementById("camera-card");
@@ -13,16 +14,16 @@ const modal     = document.getElementById("camera-modal");
 const modalClose= document.getElementById("camera-modal-close");
 
 // Elementos UI
-const mainSwitchToggle = document.getElementById("mainSwitchToggle");
+const mainSwitchToggle  = document.getElementById("mainSwitchToggle");
 const switchStatusLabel = document.getElementById("switchStatusLabel");
-const sensorsList = document.getElementById("sensorsList");
+const sensorsList       = document.getElementById("sensorsList");
 
 let allDevices = [];
-let sensors = [];
+let sensors    = [];
 const sensorStates = {}; // cache de estados por dispositivo
 
 // estado para edición de automatizaciones
-let currentAutomationId = null;
+let currentAutomationId   = null;
 let currentAutomationName = "";
 
 // --- INICIALIZACIÓN ---
@@ -32,38 +33,41 @@ let currentAutomationName = "";
   startSensorsPolling();
   await loadAutomations();
 
-  // después de cargar dispositivos
-  onAutomationSensorChange().catch(console.error);
-
+  // Toggle luz
   if (mainSwitchToggle) {
-    mainSwitchToggle.addEventListener('change', (e) => {
+    mainSwitchToggle.addEventListener("change", (e) => {
       const cmd = e.target.checked ? "ON" : "OFF";
       sendSwitchCommand(cmd);
     });
   }
 
+  // Form automatización
   const form = document.getElementById("automationForm");
   if (form) form.addEventListener("submit", createAutomationFromForm);
 
-  // Eventos de selects de automatización (sensor -> campos -> valores)
+  // Cambios de sensor/campo en automatizaciones
   const autoSensorSelect = document.getElementById("autoSensor");
   const autoFieldSelect  = document.getElementById("autoField");
-  if (autoSensorSelect) {
-    autoSensorSelect.addEventListener("change", onAutomationSensorChange);
-  }
-  if (autoFieldSelect) {
-    autoFieldSelect.addEventListener("change", onAutomationFieldChange);
-  }
+  if (autoSensorSelect) autoSensorSelect.addEventListener("change", onAutomationSensorChange);
+  if (autoFieldSelect)  autoFieldSelect.addEventListener("change", onAutomationFieldChange);
 
-const triggerTypeSelect = document.getElementById("autoTriggerType");
-if (triggerTypeSelect) {
-  triggerTypeSelect.addEventListener("change", () => {
+  // Tipo de disparador
+  const triggerTypeSelect = document.getElementById("autoTriggerType");
+  if (triggerTypeSelect) {
+    triggerTypeSelect.addEventListener("change", () => {
+      setTriggerTypeUI(triggerTypeSelect.value);
+    });
     setTriggerTypeUI(triggerTypeSelect.value);
-  });
-  setTriggerTypeUI(triggerTypeSelect.value);
-}
+  }
 
-
+  // Tipo de acción
+  const actionTypeSelect = document.getElementById("autoActionType");
+  if (actionTypeSelect) {
+    actionTypeSelect.addEventListener("change", () => {
+      setActionTypeUI(actionTypeSelect.value);
+    });
+    setActionTypeUI(actionTypeSelect.value);
+  }
 })();
 
 // --- CÁMARA ---
@@ -262,8 +266,8 @@ async function loadAutomations() {
           const tf = flags.time_from || "-";
           triggerText = `<small>Horario</small><br><b>A las ${tf}</b>`;
         } else {
-          const dev = t0.device_id || t0.alias || "trigger";
-          const val = t0.value !== undefined ? t0.value : "";
+          const dev   = t0.device_id || t0.alias || "trigger";
+          const val   = t0.value !== undefined ? t0.value : "";
           const field = t0.field || "";
           triggerText = `<small>${dev}</small><br><b>${field} ${t0.operator || "=="} ${String(val)}</b>`;
         }
@@ -272,15 +276,37 @@ async function loadAutomations() {
       }
 
       let actionText = "-";
-      if (auto.action) {
-        const type = auto.action.type || "";
-        actionText = `${auto.action.target} -> ${type.replace("switch_","").toUpperCase()}`;
-      } else if (Array.isArray(auto.actions) && auto.actions.length > 0) {
+      if (Array.isArray(auto.actions) && auto.actions.length > 0) {
         const a0 = auto.actions[0];
         if (a0.type === "MQTT_PUBLISH") {
           actionText = `MQTT → ${a0.mqtt_topic || ""}`;
         } else if (a0.type === "DELAY") {
           actionText = `Delay ${a0.delay_ms} ms`;
+        } else if (a0.type === "HTTP_REQUEST") {
+          const method = (a0.http_method || "GET").toUpperCase();
+          const url    = a0.http_url || "";
+          actionText   = `HTTP ${method} → ${url}`;
+        } else if (a0.type === "TELEGRAM_NOTIFY") {
+          let url = "";
+          let text = "";
+          try {
+            if (a0.db_values_json) {
+              const vals = JSON.parse(a0.db_values_json);
+              url  = vals.url  || "";
+              text = vals.text || "";
+            }
+          } catch (e) {}
+          actionText = `TELEGRAM → ${text || url || "mensaje"}`;
+
+        } else if (a0.type === "EMAIL_NOTIFY") {
+          let to = "";
+          try {
+            if (a0.db_values_json) {
+              const vals = JSON.parse(a0.db_values_json);
+              to = vals.to || "";
+            }
+          } catch(e) {}
+          actionText = `EMAIL → ${to || "destinatario"}`;
         } else {
           actionText = a0.type || "Acción";
         }
@@ -343,7 +369,7 @@ window.editAutomation = async (id) => {
     if (!res.ok) throw new Error("Error cargando regla");
     const rule = await res.json();
 
-    currentAutomationId = rule.id;
+    currentAutomationId   = rule.id;
     currentAutomationName = rule.name || "";
 
     const sensorSelect = document.getElementById("autoSensor");
@@ -379,8 +405,8 @@ window.editAutomation = async (id) => {
 
     if (!isSchedule && t0) {
       if (sensorSelect) sensorSelect.value = t0.device_id || sensorSelect.value;
-      if (fieldInput) fieldInput.value = t0.field || "";
-      if (valueInput) valueInput.value = t0.value ?? "";
+      if (fieldInput)   fieldInput.value   = t0.field || "";
+      if (valueInput)   valueInput.value   = t0.value ?? "";
     } else {
       // regla horaria: limpiamos campos de sensor
       if (sensorSelect && sensorSelect.options.length > 0) {
@@ -401,6 +427,58 @@ window.editAutomation = async (id) => {
         typeVal = "switch_off";
       }
       if (actionType) actionType.value = typeVal;
+      setActionTypeUI(typeVal);
+
+    } else if (a0 && a0.type === "HTTP_REQUEST") {
+      const httpUrlInput   = document.getElementById("autoHttpUrl");
+      const httpMethodSel  = document.getElementById("autoHttpMethod");
+      const httpBodyInput  = document.getElementById("autoHttpBody");
+
+      if (actionType)     actionType.value   = "http_request";
+      if (httpUrlInput)   httpUrlInput.value = a0.http_url || "";
+      if (httpMethodSel)  httpMethodSel.value = (a0.http_method || "POST").toUpperCase();
+      if (httpBodyInput)  httpBodyInput.value = a0.http_body_template || a0.mqtt_payload_template || "";
+
+      setActionTypeUI("http_request");
+    } else if (a0 && a0.type === "TELEGRAM_NOTIFY") {
+      const telegramUrlInp = document.getElementById("autoTelegramUrl");
+      const telegramTxtInp = document.getElementById("autoTelegramText");
+
+      let vals = {};
+      try {
+        if (a0.db_values_json) {
+          vals = JSON.parse(a0.db_values_json);
+        }
+      } catch (e) {
+        console.error("Error parseando db_values_json de TELEGRAM_NOTIFY", e);
+      }
+
+      if (actionType)       actionType.value    = "telegram_notify";
+      if (telegramUrlInp)   telegramUrlInp.value = vals.url  || "";
+      if (telegramTxtInp)   telegramTxtInp.value = vals.text || "";
+
+      setActionTypeUI("telegram_notify");
+      
+    } else if (a0 && a0.type === "EMAIL_NOTIFY") {
+      const emailToInput    = document.getElementById("autoEmailTo");
+      const emailSubjectInp = document.getElementById("autoEmailSubject");
+      const emailBodyInp    = document.getElementById("autoEmailBody");
+
+      let vals = {};
+      try {
+        if (a0.db_values_json) {
+          vals = JSON.parse(a0.db_values_json);
+        }
+      } catch(e) {
+        console.error("Error parseando db_values_json de EMAIL_NOTIFY", e);
+      }
+
+      if (actionType)       actionType.value    = "email_notify";
+      if (emailToInput)     emailToInput.value  = vals.to || "";
+      if (emailSubjectInp)  emailSubjectInp.value = vals.subject || "";
+      if (emailBodyInp)     emailBodyInp.value  = vals.body || "";
+
+      setActionTypeUI("email_notify");
     }
 
     const flags = rule.conditions || {};
@@ -524,6 +602,8 @@ function showLogModal(ruleName, logs) {
   };
 }
 
+// --- UI helpers ---
+
 function setTriggerTypeUI(triggerType) {
   const sensorBlock  = document.getElementById("sensorTriggerBlock");
   const sensorSelect = document.getElementById("autoSensor");
@@ -533,24 +613,85 @@ function setTriggerTypeUI(triggerType) {
   if (!sensorBlock) return;
 
   if (triggerType === "schedule") {
-    // 🔹 Ocultamos el bloque de sensor
     sensorBlock.style.display = "none";
-
-    // 🔹 Quitamos required de los campos de sensor
     if (sensorSelect) sensorSelect.removeAttribute("required");
     if (fieldSelect)  fieldSelect.removeAttribute("required");
     if (valueInput)   valueInput.removeAttribute("required");
   } else {
-    // 🔹 Mostramos el bloque de sensor
     sensorBlock.style.display = "";
-
-    // 🔹 Volvemos a marcar required
     if (sensorSelect) sensorSelect.setAttribute("required", "required");
     if (fieldSelect)  fieldSelect.setAttribute("required", "required");
     if (valueInput)   valueInput.setAttribute("required", "required");
   }
 }
 
+function setActionTypeUI(actionType) {
+  const mqttBlock      = document.getElementById("mqttActionBlock");
+  const httpBlock      = document.getElementById("httpActionBlock");
+  const emailBlock     = document.getElementById("emailActionBlock");
+  const telegramBlock  = document.getElementById("telegramActionBlock");
+
+  const targetSelect   = document.getElementById("autoTarget");
+  const httpUrlInput   = document.getElementById("autoHttpUrl");
+  const emailToInput   = document.getElementById("autoEmailTo");
+  const telegramUrlInp = document.getElementById("autoTelegramUrl");
+  const telegramTxtInp = document.getElementById("autoTelegramText");
+
+  if (!mqttBlock || !httpBlock || !emailBlock || !telegramBlock) return;
+
+  if (actionType === "http_request") {
+    mqttBlock.style.display      = "none";
+    httpBlock.style.display      = "";
+    emailBlock.style.display     = "none";
+    telegramBlock.style.display  = "none";
+
+    if (targetSelect)   targetSelect.removeAttribute("required");
+    if (httpUrlInput)   httpUrlInput.setAttribute("required", "required");
+    if (emailToInput)   emailToInput.removeAttribute("required");
+    if (telegramUrlInp) telegramUrlInp.removeAttribute("required");
+    if (telegramTxtInp) telegramTxtInp.removeAttribute("required");
+
+  } else if (actionType === "email_notify") {
+    mqttBlock.style.display      = "none";
+    httpBlock.style.display      = "none";
+    emailBlock.style.display     = "";
+    telegramBlock.style.display  = "none";
+
+    if (targetSelect)   targetSelect.removeAttribute("required");
+    if (httpUrlInput)   httpUrlInput.removeAttribute("required");
+    if (emailToInput)   emailToInput.setAttribute("required", "required");
+    if (telegramUrlInp) telegramUrlInp.removeAttribute("required");
+    if (telegramTxtInp) telegramTxtInp.removeAttribute("required");
+
+  } else if (actionType === "telegram_notify") {
+    mqttBlock.style.display      = "none";
+    httpBlock.style.display      = "none";
+    emailBlock.style.display     = "none";
+    telegramBlock.style.display  = "";
+
+    if (targetSelect)   targetSelect.removeAttribute("required");
+    if (httpUrlInput)   httpUrlInput.removeAttribute("required");
+    if (emailToInput)   emailToInput.removeAttribute("required");
+    if (telegramUrlInp) telegramUrlInp.setAttribute("required", "required");
+    if (telegramTxtInp) telegramTxtInp.setAttribute("required", "required");
+
+  } else {
+    // switch_on / switch_off (MQTT)
+    mqttBlock.style.display      = "";
+    httpBlock.style.display      = "none";
+    emailBlock.style.display     = "none";
+    telegramBlock.style.display  = "none";
+
+    if (targetSelect)   targetSelect.setAttribute("required", "required");
+    if (httpUrlInput)   httpUrlInput.removeAttribute("required");
+    if (emailToInput)   emailToInput.removeAttribute("required");
+    if (telegramUrlInp) telegramUrlInp.removeAttribute("required");
+    if (telegramTxtInp) telegramTxtInp.removeAttribute("required");
+  }
+}
+
+
+// --- Lógica de campos dinámicos ---
 
 async function onAutomationSensorChange() {
   const sensorSelect = document.getElementById("autoSensor");
@@ -562,12 +703,10 @@ async function onAutomationSensorChange() {
   const deviceId = sensorSelect.value;
   if (!deviceId) return;
 
-  // 1) Buscar el dispositivo en la lista global
-  const device = (Array.isArray(allDevices)
+  const device = Array.isArray(allDevices)
     ? allDevices.find(d => d.device_id === deviceId)
-    : null);
+    : null;
 
-  // 2) Estado cacheado o lo pedimos al backend
   let state = sensorStates[deviceId];
   if (!state) {
     try {
@@ -585,18 +724,12 @@ async function onAutomationSensorChange() {
     }
   }
 
-  // 3) Campos conocidos por tipo de sensor
-  const knownFields = getKnownFieldsForDevice(device);
+  const knownFields  = getKnownFieldsForDevice(device);
+  const stateFields  = Object.keys(state || {});
+  const allFields    = Array.from(new Set([...knownFields, ...stateFields]));
 
-  // 4) Claves que realmente han aparecido en el estado
-  const stateFields = Object.keys(state || {});
-
-  // 5) Unión de ambos (sin duplicados)
-  const allFields = Array.from(new Set([...knownFields, ...stateFields]));
-
-  // 6) Rellenar el <select> de campos
   fieldSelect.innerHTML = "";
-  if (valueInput) valueInput.value = "";
+  if (valueInput)   valueInput.value   = "";
   if (valueOptions) valueOptions.innerHTML = "";
 
   if (allFields.length === 0) {
@@ -635,7 +768,6 @@ async function onAutomationFieldChange() {
   const field    = fieldSelect.value;
   if (!deviceId || !field) return;
 
-  // Obtener estado cacheado o desde API
   let state = sensorStates[deviceId];
   if (!state) {
     try {
@@ -657,7 +789,6 @@ async function onAutomationFieldChange() {
   valueOptions.innerHTML = "";
   valueInput.value = "";
 
-  // Campos típicamente booleanos aunque aún no haya valor
   const booleanFieldNames = ["occupancy", "contact", "state", "presence", "open", "closed"];
   const isBooleanField =
     typeof rawVal === "boolean" || booleanFieldNames.includes(field.toLowerCase());
@@ -688,6 +819,8 @@ async function onAutomationFieldChange() {
   }
 }
 
+// --- Crear / actualizar reglas ---
+
 async function createAutomationFromForm(e) {
   e.preventDefault();
 
@@ -714,7 +847,7 @@ async function createAutomationFromForm(e) {
   const customName = nameInput ? nameInput.value.trim() : "";
   const customDesc = descInput ? descInput.value.trim() : "";
 
-  const actionTarget = targetSelect.value;
+  const actionTarget  = targetSelect.value;
   const actionTypeVal = actionType.value;
 
   const timeFrom = timeFromInput ? timeFromInput.value : "";
@@ -795,26 +928,16 @@ async function createAutomationFromForm(e) {
     };
   }
 
-    // 🔹 Construimos las condiciones de tiempo de forma explícita
+  // Condiciones de tiempo
   const conditions = {};
-
   if (triggerType === "sensor") {
-    // Reglas basadas en sensor:
-    // - si NO hay horario → conditions vacío
-    // - si hay horario → guardamos desde/hasta
     if (timeFrom && timeTo) {
       conditions.time_from = timeFrom;
       conditions.time_to   = timeTo;
     }
   } else {
-    // Reglas horarias:
-    // usamos al menos la hora de inicio
-    if (timeFrom) {
-      conditions.time_from = timeFrom;
-    }
-    if (timeTo) {
-      conditions.time_to = timeTo;
-    }
+    if (timeFrom) conditions.time_from = timeFrom;
+    if (timeTo)   conditions.time_to   = timeTo;
   }
 
   const payload = {
@@ -826,8 +949,6 @@ async function createAutomationFromForm(e) {
     cooldown_seconds: triggerType === "schedule" ? 60 : 5,
 
     triggers: triggers,
-
-    // 👇 aquí usamos el objeto que acabamos de construir
     conditions: conditions,
 
     actions: buildActionsFromForm(actionTypeVal, actionTarget),
@@ -840,7 +961,6 @@ async function createAutomationFromForm(e) {
       }
     }
   };
-
 
   try {
     let res;
@@ -867,7 +987,7 @@ async function createAutomationFromForm(e) {
       msgEl.style.color = "green";
     }
 
-    currentAutomationId = null;
+    currentAutomationId   = null;
     currentAutomationName = "";
 
     if (form) {
@@ -876,11 +996,16 @@ async function createAutomationFromForm(e) {
       if (submitBtn) submitBtn.innerHTML = `<span class="material-icons">save</span> Guardar`;
     }
 
-    // Reseteamos el tipo de disparador a sensor por defecto
     const triggerTypeSelect2 = document.getElementById("autoTriggerType");
     if (triggerTypeSelect2) {
       triggerTypeSelect2.value = "sensor";
       setTriggerTypeUI("sensor");
+    }
+
+    const actionTypeSelect2 = document.getElementById("autoActionType");
+    if (actionTypeSelect2) {
+      actionTypeSelect2.value = "switch_on";
+      setActionTypeUI("switch_on");
     }
 
     await loadAutomations();
@@ -893,11 +1018,12 @@ async function createAutomationFromForm(e) {
   }
 }
 
-// Helpers
+// --- Helpers ---
+
 function parseVal(v) {
   if (typeof v !== "string") return v;
   const lower = v.toLowerCase();
-  if (lower === "true") return true;
+  if (lower === "true")  return true;
   if (lower === "false") return false;
   const num = Number(v);
   if (!isNaN(num)) return num;
@@ -942,24 +1068,64 @@ function inferType(raw) {
 
 function buildActionsFromForm(actionType, targetDeviceId) {
   const actions = [];
-  const topic = "zigbee2mqtt/" + targetDeviceId + "/set";
 
-  if (actionType === "switch_on") {
+  if (actionType === "switch_on" || actionType === "switch_off") {
+    const topic = "zigbee2mqtt/" + targetDeviceId + "/set";
+    const stateValue = actionType === "switch_on" ? "ON" : "OFF";
+
     actions.push({
       type: "MQTT_PUBLISH",
       mqtt_topic: topic,
-      mqtt_payload_template: JSON.stringify({ state: "ON" })
+      mqtt_payload_template: JSON.stringify({ state: stateValue })
     });
-  } else if (actionType === "switch_off") {
+
+  } else if (actionType === "http_request") {
+    const httpUrlInput   = document.getElementById("autoHttpUrl");
+    const httpMethodSel  = document.getElementById("autoHttpMethod");
+    const httpBodyInput  = document.getElementById("autoHttpBody");
+
+    const url    = httpUrlInput  ? httpUrlInput.value.trim()  : "";
+    const method = httpMethodSel ? httpMethodSel.value.trim() : "POST";
+    const body   = httpBodyInput ? httpBodyInput.value        : "";
+
     actions.push({
-      type: "MQTT_PUBLISH",
-      mqtt_topic: topic,
-      mqtt_payload_template: JSON.stringify({ state: "OFF" })
+      type: "HTTP_REQUEST",
+      http_url: url || null,
+      http_method: method || "POST",
+      http_body_template: body || null,
+      http_headers_json: null
+    });
+
+  } else if (actionType === "email_notify") {
+    const emailToInput    = document.getElementById("autoEmailTo");
+    const emailSubjectInp = document.getElementById("autoEmailSubject");
+    const emailBodyInp    = document.getElementById("autoEmailBody");
+
+    const to      = emailToInput    ? emailToInput.value.trim()    : "";
+    const subject = emailSubjectInp ? emailSubjectInp.value.trim() : "";
+    const body    = emailBodyInp    ? emailBodyInp.value           : "";
+
+    actions.push({
+      type: "EMAIL_NOTIFY",
+      db_values_json: JSON.stringify({ to, subject, body })
+    });
+
+  } else if (actionType === "telegram_notify") {
+    const telegramUrlInp = document.getElementById("autoTelegramUrl");
+    const telegramTxtInp = document.getElementById("autoTelegramText");
+
+    const url  = telegramUrlInp ? telegramUrlInp.value.trim() : "";
+    const text = telegramTxtInp ? telegramTxtInp.value        : "";
+
+    actions.push({
+      type: "TELEGRAM_NOTIFY",
+      db_values_json: JSON.stringify({ url, text })
     });
   }
 
   return actions;
 }
+
 
 function extractDeviceIdFromTopic(topic) {
   if (!topic) return null;

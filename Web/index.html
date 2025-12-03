@@ -104,7 +104,7 @@
             <input type="text" id="autoDescription" placeholder="Opcional" />
           </div>
 
-          <!-- NUEVO: tipo de disparador -->
+          <!-- Tipo de disparador -->
           <div class="form-group">
             <label>Tipo de disparador</label>
             <select id="autoTriggerType">
@@ -150,16 +150,78 @@
             <span class="material-icons">arrow_forward</span>
           </div>
 
+          <!-- Tipo de acción -->
           <div class="form-group">
             <label>ENTONCES...</label>
             <select id="autoActionType" required>
-              <option value="switch_on">ENCENDER</option>
-              <option value="switch_off">APAGAR</option>
+              <option value="switch_on">ENCENDER LUZ</option>
+              <option value="switch_off">APAGAR LUZ</option>
+              <option value="http_request">ENVIAR PETICIÓN HTTP</option>
+              <option value="email_notify">ENVIAR EMAIL</option>
+              <option value="telegram_notify">ENVIAR TELEGRAM</option>
+
             </select>
           </div>
-          <div class="form-group">
+
+          <!-- Bloque para acciones MQTT (switch) -->
+          <div id="mqttActionBlock" class="form-group">
             <label>El dispositivo...</label>
             <select id="autoTarget" required><option>Cargando...</option></select>
+          </div>
+
+          <!-- Bloque para acciones HTTP (webhook / API externas) -->
+          <div id="httpActionBlock" style="display:none;">
+            <div class="form-group">
+              <label>URL HTTP</label>
+              <input type="url" id="autoHttpUrl" placeholder="https://api.telegram.org/..." />
+            </div>
+            <div class="form-group">
+              <label>Método</label>
+              <select id="autoHttpMethod">
+                <option value="GET">GET</option>
+                <option value="POST" selected>POST</option>
+                <option value="PUT">PUT</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Cuerpo (body) de la petición</label>
+              <textarea id="autoHttpBody" rows="3" placeholder='{"chat_id":"...","text":"Alerta!"}'></textarea>
+            </div>
+          </div>
+          <!-- Bloque para acciones TELEGRAM -->
+          <div id="telegramActionBlock" style="display:none;">
+            <div class="form-group">
+              <label>URL API Telegram (con chat_id)</label>
+              <input
+                type="url"
+                id="autoTelegramUrl"
+                placeholder="https://api.telegram.org/botTOKEN/sendMessage?chat_id=123456789"
+              />
+            </div>
+            <div class="form-group">
+              <label>Mensaje a enviar</label>
+              <textarea
+                id="autoTelegramText"
+                rows="3"
+                placeholder="Alerta SafeHome: se ha detectado presencia..."
+              ></textarea>
+            </div>
+          </div>
+
+          <!-- Bloque para acciones EMAIL -->
+          <div id="emailActionBlock" style="display:none;">
+            <div class="form-group">
+              <label>Correo destinatario</label>
+              <input type="email" id="autoEmailTo" placeholder="usuario@dominio.com" />
+            </div>
+            <div class="form-group">
+              <label>Asunto</label>
+              <input type="text" id="autoEmailSubject" placeholder="Alerta de SafeHome" />
+            </div>
+            <div class="form-group">
+              <label>Mensaje</label>
+              <textarea id="autoEmailBody" rows="3" placeholder="Se ha detectado presencia..."></textarea>
+            </div>
           </div>
 
           <button type="submit" class="btn-save">
@@ -218,5 +280,3 @@
   </script>
 </body>
 </html>
-
-
